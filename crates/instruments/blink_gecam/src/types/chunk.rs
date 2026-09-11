@@ -90,6 +90,12 @@ impl<S: Satellite> blink_core::traits::Chunk for Chunk<S> {
             ),
             ("n_events", self.evt_file.len() as f64),
             ("n_posatt_samples", self.posatt_file.len() as f64),
+            // 地心距落在物理高度带之外而剔掉的位姿行。0 是常态；整小时全零
+            // （GECAM-C 2022-08-03 .. 08-11 实测）会让它等于原始行数。
+            (
+                "posatt_rows_dropped",
+                self.posatt_file.dropped_rows() as f64,
+            ),
             ("time_reversals", reversals.count as f64),
             ("max_time_reversal", reversals.max_magnitude),
         ];

@@ -122,7 +122,16 @@ pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
                 return None;
             }
             let peak = candidate.start + candidate.bin_size_best / 2.0;
-            let Some(position) = positions.interpolate(peak) else {
+            // 位置要两道闸都过：插得出来，**而且**离最近一个好位姿行够近。
+            //
+            // 只有第一道是不够的——`Trajectory::interpolate` 的外推闸看的是
+            // **相对段长**的 lerp 因子，坏行剔掉之后留下的几百秒缝，正中间那个
+            // 时刻的因子是 0.5、完美合格，于是返回一个看着正常的错位置。
+            // 见 `PosAttFile::has_usable_position`。
+            let Some(position) = positions
+                .interpolate(peak)
+                .filter(|_| chunk.posatt_file.has_usable_position(peak.met()))
+            else {
                 n_dropped += 1;
                 return None;
             };
