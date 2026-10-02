@@ -29,5 +29,7 @@ pub(super) fn from_epoch(epoch: &DateTime<Utc>) -> Result<Chunk, Error> {
         without_attitude: Default::default(),
         dropped_single_detector: Default::default(),
         events_outside_gti: Default::default(),
+        dropouts: Default::default(),
+        dropout_microseconds: Default::default(),
     })
 }

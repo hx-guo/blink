@@ -35,6 +35,9 @@ pub struct Chunk {
     /// 本小时因落在 GTI 之外而没有进入搜索的事例数，由 `search` 写入。
     /// 正常一小时是 SAA 缺口两端的两截半秒，合计几千到几万个。
     pub(super) events_outside_gti: AtomicUsize,
+    /// GTI 段内被切掉的事例流空白（丢数）的处数与总时长（微秒），见 `search`
+    pub(super) dropouts: AtomicUsize,
+    pub(super) dropout_microseconds: AtomicUsize,
 }
 
 impl blink_core::traits::Chunk for Chunk {
@@ -110,6 +113,14 @@ impl blink_core::traits::Chunk for Chunk {
         let outside = self.events_outside_gti.load(Ordering::Relaxed);
         if outside > 0 {
             diagnostics.push(("events_outside_gti", outside as f64));
+        }
+        let dropouts = self.dropouts.load(Ordering::Relaxed);
+        if dropouts > 0 {
+            diagnostics.push(("dropouts", dropouts as f64));
+            diagnostics.push((
+                "dropout_seconds",
+                self.dropout_microseconds.load(Ordering::Relaxed) as f64 * 1e-6,
+            ));
         }
         diagnostics
     }
