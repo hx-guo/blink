@@ -118,6 +118,8 @@ def events(path, t0, sat):
 def main():
     src, dst = sys.argv[1], sys.argv[2]
     probes = list(csv.DictReader(open(src)))
+    # 可选分片：<分片号> <分片数>，按日期分（同一天的探针落在同一片，过境索引只建一次）
+    part, nparts = (int(sys.argv[3]), int(sys.argv[4])) if len(sys.argv) > 4 else (0, 1)
     cols = ["probe", "src", "t_ref_utc", "src_lon", "src_lat", "sat", "file", "pos_valid", "grid_lon", "grid_lat",
             "grid_alt_km", "dist_km", "bkg_rate", "n_pm10ms", "n_pm1ms", "mu_pm1ms", "events_us_det_keV"]
     n_cov = n_out = 0
@@ -126,6 +128,8 @@ def main():
         for i, p in enumerate(probes):
             t0 = met(p["t_ref_utc"])
             day = (REF + dt.timedelta(seconds=t0)).strftime("%Y/%m/%d")
+            if int(day.replace("/", "")) % nparts != part:
+                continue
             for sat in SATS:
                 hit = [x for x in pass_index(sat, day) if x[1] + BKG <= t0 <= x[2] - BKG]
                 if not hit:
