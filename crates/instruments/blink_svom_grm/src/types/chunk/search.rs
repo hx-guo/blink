@@ -65,7 +65,11 @@ pub(super) fn search(chunk: &Chunk) -> Vec<Signal<Event>> {
             max_duration: Time::new::<uom::si::time::millisecond>(1.0),
             neighbor: Time::new::<uom::si::time::second>(1.0),
             hollow: Time::new::<uom::si::time::millisecond>(10.0),
-            false_positive_per_year: 20.0,
+            // Write-out threshold only (not the catalogue line). With p = P(X >= count) every
+            // fa grows by 1 + pmf/sf; on the v8 pool the largest factor among candidates
+            // with fa in (5, 20] is 32.7, so 20 -> 700 keeps the old pool a subset of the new
+            // one (the background end of the pool is needed as the negative control).
+            false_positive_per_year: 700.0,
             min_number: 8,
             // 单组：三个 GRD 合成一路，符合判据退化
             coincidence: 1,
