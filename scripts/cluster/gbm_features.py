@@ -104,7 +104,8 @@ def main(sig_path, out_path, mirror="/hxmtfs/data/Fermi_GBM", extra=None):
     cols = ["start", "peak_met", "fa", "count", "mean", "bin_us", "lat", "lon", "alt_km", "mlat", "L",
             "n_units", "n_win", "n_nai", "n_b0", "n_b1", "n_nai_lit", "n_times", "max_mult", "f3",
             "span_us", "bgo_pha_med", "bgo_hi_frac", "ovf_win", "ovf_1ms",
-            "bg_rate", "x5_obs", "x5_exp", "x50_obs", "x50_exp", "saa_dt_s", "in_saa"]
+            "bg_rate", "x5_obs", "x5_exp", "x50_obs", "x50_exp", "saa_dt_s", "in_saa",
+            "pair_dt_us", "n_pair10", "pair_rate"]
     rows = []
     by_hour = {}
     for s in sigs:
@@ -115,6 +116,19 @@ def main(sig_path, out_path, mirror="/hxmtfs/data/Fermi_GBM", extra=None):
         if saa is None:
             saa = saa_intervals(roots, hour)
         data = {u: load_unit(roots, hour, u) for u in UNITS}
+        # Overflow pairs: b0 and b1 both in the overflow channel (PHA 127, > ~40 MeV)
+        # within 2 us of each other — a shower crossing both crystals at once.
+        pairs = np.empty(0)
+        pair_rate = float("nan")
+        if data["b0"] is not None and data["b1"] is not None:
+            o0 = data["b0"][0][data["b0"][1] == 127]
+            o1 = data["b1"][0][data["b1"][1] == 127]
+            if len(o0) and len(o1):
+                j = np.clip(np.searchsorted(o1, o0), 1, len(o1) - 1)
+                near = np.minimum(np.abs(o1[j] - o0), np.abs(o1[j - 1] - o0))
+                pairs = o0[near <= 2e-6]
+            span_h = max(data["b0"][0][-1] - data["b0"][0][0], 1.0)
+            pair_rate = len(pairs) / span_h
         for s, m0 in items:
             t0 = m0 + s["delay"]
             t1 = t0 + s["bin_size_best"]
@@ -154,6 +168,10 @@ def main(sig_path, out_path, mirror="/hxmtfs/data/Fermi_GBM", extra=None):
                 n_times = max_mult = 0
                 f3 = span = float("nan")
             bp = np.concatenate(bgo_pha) if bgo_pha else np.empty(0)
+            # last overflow pair at or before the bin end, looked back up to 10 ms
+            k = np.searchsorted(pairs, t1, "right") - 1
+            pair_dt = (t0 - pairs[k]) * 1e6 if k >= 0 and t0 - pairs[k] <= 10e-3 else float("nan")
+            n_pair10 = int(np.searchsorted(pairs, t1, "right") - np.searchsorted(pairs, t0 - 10e-3, "left"))
             det = s.get("detectors") or {}
             base = det.get("baseline") or []
             bsec = det.get("baseline_seconds") or 0
@@ -184,6 +202,7 @@ def main(sig_path, out_path, mirror="/hxmtfs/data/Fermi_GBM", extra=None):
                 "x5_obs": ext5, "x5_exp": "%.2f" % (rate * (w + 10e-3)),
                 "x50_obs": ext50, "x50_exp": "%.2f" % (rate * (w + 100e-3)),
                 "saa_dt_s": "%.1f" % saa_dt, "in_saa": in_saa,
+                "pair_dt_us": "%.1f" % pair_dt, "n_pair10": n_pair10, "pair_rate": "%.4f" % pair_rate,
             })
     with open(out_path + ".tmp", "w", newline="") as f:
         wr = csv.DictWriter(f, fieldnames=cols)
