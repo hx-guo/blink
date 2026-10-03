@@ -3,7 +3,7 @@
 Steps (all rows already have bin_us >= 10 us, OPEN-QUESTIONS 30):
  S1 fa_m <= 1e-3        significance against the 150 ns cluster null (Poisson, section 22)
  S2 CPD test            CPD/GRD not above a true-TGF response: P(X>=cpd | R_TGF*n) >= 1e-3
- S3 not softer          hard (>=200 keV) fraction not significantly below local background
+ S3 not softer          hard (>=200 keV) fraction not below local background at one-sided p < 0.05
  S4 CPD environment     CPD background <= 300 c/s per CPD detector
  S5 isolated            <= 1 other fa_m <= 1e-2 row within +-10 s
 Tiers: A = fa_m <= 1e-5 ; B = 1e-5 < fa_m <= 1e-3 (catalogue only with WWLLN, if available)
@@ -67,21 +67,39 @@ p_cpd = np.array([poisson_sf_ge(c, R_TGF * k) if np.isfinite(c) else 1.0 for c, 
 S2 = p_cpd >= 1e-3
 hf_bg = bgh / np.maximum(bgn, 1)
 p_soft = np.array([binom_cdf(h, k, b) if s else 1.0 for h, k, b, s in zip(hard, n, hf_bg, S1)])
-S3 = p_soft >= 1e-3
+SOFT_P = float(os.environ.get("SOFT_P", "0.05"))
+S3 = p_soft >= SOFT_P
+# detector spread: top-detector share not above a true TGF's (B truth max 0.136 on 25 GRD), scaled by 25/NGRD
+S_TGF = 0.136 * 25.0 / NGRD
+det_max, n_win = g("det_max"), g("n")
+p_det = np.array([1.0 - binom_cdf(math.ceil(dm * nw - 1e-9) - 1, nw, S_TGF) if (s and np.isfinite(dm) and nw > 0) else 1.0
+                  for dm, nw, s in zip(det_max, n_win, S1)])
+S3b = p_det >= 1e-3
 S4 = ~(cpd_bg > CPD_ENV)  # NaN (no CPD product) passes, counted below
 ref = np.sort(t0[fa_m <= 1e-2])
 nb10 = np.searchsorted(ref, t0 + 10) - np.searchsorted(ref, t0 - 10) - (fa_m <= 1e-2)
 S5 = nb10 <= 1
 truth = set(t for t in tgf if t)
+intgf_all = tgf != ""
 print("sat %s exposure %.2f d rows(bin>=10us, kept) %d; R_TGF %.3f; CPD env %.0f c/s; rows without CPD %d" % (
     sat, day, len(rows), R_TGF, CPD_ENV, int(np.isnan(cpd).sum())))
 mask = np.ones(len(rows), bool)
-for name, s in (("S1 fa_m<=1e-3", S1), ("S2 CPD vs TGF response", S2), ("S3 not softer", S3),
-                ("S4 CPD environment", S4), ("S5 isolated +-10 s", S5)):
+steps = (("S1 fa_m<=1e-3", S1), ("S2 CPD vs TGF response", S2), ("S3 not softer", S3),
+         ("S3b detector spread", S3b), ("S4 CPD environment", S4), ("S5 isolated +-10 s", S5))
+for name, s in steps:
     mask &= s
     nt = len({t for t in tgf[mask] if t})
     nbg = (mask & (tgf == "")).sum()
     print("  %-26s rows %6d  (%.2f/day)  published-TGF recovered %d/%d" % (name, mask.sum(), mask.sum() / day, nt, len(truth)))
+print("  marginal (N-1): rows / published TGFs removed by this step ALONE, all others applied")
+for j, (name, s) in enumerate(steps):
+    others = np.ones(len(rows), bool)
+    for k, (_, t) in enumerate(steps):
+        if k != j:
+            others &= t
+    rem = others & ~s
+    lost = {t for t in tgf[others & intgf_all] if t} - {t for t in tgf[others & s] if t}
+    print("    %-26s background rows %5d  published TGFs lost %d" % (name, (rem & (tgf == "")).sum(), len(lost)))
 tierA = mask & (fa_m <= 1e-5)
 tierB = mask & (fa_m > 1e-5)
 print("  tier A (fa_m<=1e-5) %d (%.2f/day); tier B (1e-5..1e-3) %d (%.2f/day)" % (
