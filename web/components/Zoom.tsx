@@ -24,9 +24,13 @@ export function useAnimated<T>(initial: T, lerp: (a: T, b: T, t: number) => T, m
   const to = (v: T, f: (a: T, b: T, t: number) => T = lerp) => {
     cancelAnimationFrame(raf.current);
     setTarget(v);
-    const from = now.current, t0 = performance.now();
+    // 起点取第一帧的时间戳：rAF 的时间戳是这一帧开始的时刻，可能早于这里的 performance.now()
+    // （前面有长任务时早很多），用它算会得到负的进度，缓动外推出极大的视窗
+    const from = now.current;
+    let t0 = -1;
     const step = (t1: number) => {
-      const t = Math.min(1, (t1 - t0) / ms);
+      if (t0 < 0) t0 = t1;
+      const t = Math.min(1, Math.max(0, (t1 - t0) / ms));
       show(t < 1 ? f(from, v, 1 - (1 - t) ** 3) : v);
       if (t < 1) raf.current = requestAnimationFrame(step);
     };

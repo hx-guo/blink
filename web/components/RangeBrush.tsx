@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Sup from "./Sup";
 import { useViewScale } from "@/lib/useWidth";
 import { isPanPress, useAnimated, useSpaceHeld, useWheel, ZoomBar } from "./Zoom";
@@ -123,6 +123,7 @@ export default function RangeBrush({
   onChange,
   tick,
   bins = 96,
+  focus = 0,
 }: {
   kind: "time" | "log";
   values: number[];
@@ -131,6 +132,8 @@ export default function RangeBrush({
   /** 刻度标签，参数为原始单位（时间轴自己写刻度，此函数只用于对数量） */
   tick: (v: number) => string;
   bins?: number;
+  /** 每变一次，视窗缓动到当前所选（快速选取用） */
+  focus?: number;
 }) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [svgEl, setSvgEl] = useState<SVGSVGElement | null>(null);
@@ -207,6 +210,14 @@ export default function RangeBrush({
       anim.jump(clampFrac(a + (dx / svgRef.current!.getBoundingClientRect().width) * (b - a), b - a));
     },
   });
+
+  // 外部要求时（focus 变了）放大到所选，两边各留 15%
+  useEffect(() => {
+    if (!focus || !selection) return;
+    const a = t(selection[0]), b = t(selection[1]);
+    setWindow(a - (b - a) * 0.15, b + (b - a) * 0.15);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus]);
 
   // 目录还没读进来（没有值）时什么都不画
   if (!ts.length) return null;

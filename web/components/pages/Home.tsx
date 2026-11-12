@@ -22,6 +22,7 @@ const AXES: { key: Axis; title: string }[] = [
   { key: "fa", title: "False-alarm rate" },
 ];
 const DAY = 86400000;
+const HOUR = 3600000;
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 /** 刻度：时间写年份，时长写 µs/ms，虚警率写 10 的幂 */
@@ -122,6 +123,9 @@ export default function Home() {
   const [axis, setAxis] = useState<Axis>("startMs");
   const [detector, setDetector] = useState<string>("all");
   const [sels, setSels] = useState<Partial<Record<Axis, [number, number]>>>({});
+  // 快速选取：最近一次点的范围（按钮据此显示按下），以及让时间轴放大过去的计数
+  const [quick, setQuick] = useState<[number, number] | null>(null);
+  const [focus, setFocus] = useState(0);
   const [region, setRegion] = useState<Region | null>(null);
   const [query, setQuery] = useState("");
   const [note, setNote] = useState<string | null>(null);
@@ -291,6 +295,22 @@ export default function Home() {
                 </span>
                 {axis === "startMs" && (
                   <span className="flex items-baseline gap-2">
+                    {/* 快速选取：到下一个整点为止的最近 3 天、7 天，时间轴放大过去 */}
+                    {[3, 7].map((n) => (
+                      <button
+                        key={n}
+                        className="opt mr-3"
+                        aria-pressed={!!quick && !!sels.startMs && sels.startMs[0] === quick[0] && sels.startMs[1] === quick[1] && quick[1] - quick[0] === n * DAY}
+                        onClick={() => {
+                          const end = Math.ceil(Date.now() / HOUR) * HOUR;
+                          setQuick([end - n * DAY, end]);
+                          setSel("startMs", [end - n * DAY, end]);
+                          setFocus((f) => f + 1);
+                        }}
+                      >
+                        last {n} days
+                      </button>
+                    ))}
                     <DateField
                       label="From"
                       value={sels.startMs ? iso(sels.startMs[0]) : ""}
@@ -313,6 +333,7 @@ export default function Home() {
                 onChange={(v) => setSel(axis, v)}
                 tick={(v) => tick(axis, v)}
                 bins={axis === "startMs" ? 112 : 80}
+                focus={axis === "startMs" ? focus : 0}
               />
             </div>
           )}
