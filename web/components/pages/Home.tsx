@@ -2,12 +2,12 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import EventMap, { type MapEvent, type Region } from "@/components/EventMap";
 import { COVERAGE } from "@/lib/coverage";
 import EventTable, { type Ev } from "@/components/EventTable";
 import RangeBrush from "@/components/RangeBrush";
-import { ago, Loading, PageLoading } from "@/components/Shell";
+import { ago, Loading, PageLoading, updatedAt } from "@/components/Shell";
 import { BASE, displayName, eventHref, lat as fmtLat, lon as fmtLon, sci } from "@/lib/format";
 
 import type { Catalog, Index } from "@/lib/types";
@@ -116,6 +116,13 @@ function downloadCsv(catalogs: Catalog[], keys: Set<string>) {
   URL.revokeObjectURL(a.href);
 }
 
+type Type = "all" | "direct" | "beams";
+const TYPES: [Type, string][] = [
+  ["all", "All TGFs"],
+  ["direct", "Observed directly"],
+  ["beams", "Electron beams"],
+];
+
 export default function Home() {
   const router = useRouter();
   const { data: index, error } = useJson<Index>("index.json");
@@ -127,6 +134,10 @@ export default function Home() {
   const [quick, setQuick] = useState<[number, number] | null>(null);
   const [focus, setFocus] = useState(0);
   const [region, setRegion] = useState<Region | null>(null);
+  // 类型：全部、直接看到的 TGF、电子束。地址里的 ?type=beams（仪器页的链接）进来就只看电子束
+  const [type, setType] = useState<Type>(() =>
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("type") === "beams" ? "beams" : "all",
+  );
   const [query, setQuery] = useState("");
   const [note, setNote] = useState<string | null>(null);
   const setSel = (a: Axis, v: [number, number] | null) =>
@@ -147,6 +158,7 @@ export default function Home() {
           cand: c.cand_id[i] as string,
           instrument: cat.instrument,
           provisional: c.status[i] !== "final",
+          beam: Number(c.electron_beam?.[i]) === 1,
           start: c.start[i] as string,
           startMs: Date.parse(c.start[i] as string),
           duration: c.duration_us[i] as number,
@@ -166,16 +178,33 @@ export default function Home() {
       events.filter(
         (e) =>
           (Object.keys(sels) as Axis[]).every((a) => e[a] >= sels[a]![0] && e[a] < sels[a]![1]) &&
-          (!region || (e.lon >= region[0] && e.lon <= region[1] && e.lat >= region[2] && e.lat <= region[3])),
+          (!region || (e.lon >= region[0] && e.lon <= region[1] && e.lat >= region[2] && e.lat <= region[3])) &&
+          (type === "all" || e.beam === (type === "beams")),
       ),
-    [events, sels, region],
+    [events, sels, region, type],
   );
-  const filtered = Object.keys(sels).length > 0 || region != null;
+  const filtered = Object.keys(sels).length > 0 || region != null || type !== "all";
+  // 从 ?type=beams 进来：目录读进来后滚到 Find events
+  const typeFromUrl = useRef(type === "beams");
+  useEffect(() => {
+    if (!catalogs || !typeFromUrl.current) return;
+    // 等地图和表格排好版再滚
+    const id = setTimeout(() => {
+      typeFromUrl.current = false;
+      document.getElementById("find")?.scrollIntoView();
+    }, 100);
+    return () => clearTimeout(id);
+  }, [catalogs]);
   const highlight = filtered ? new Set(picked.map((e) => e.key)) : null;
 
   if (!index) return <PageLoading error={error} what="the catalog index" />;
   const many = index.instruments.length > 1;
   const nFinal = index.instruments.reduce((a, i) => a + i.n_final, 0);
+  const nBeams = index.instruments.reduce((a, i) => a + i.electron_beams, 0);
+  const showBeams = () => {
+    setType("beams");
+    document.getElementById("find")?.scrollIntoView({ behavior: "smooth" });
+  };
   const first = index.instruments.map((i) => i.first_day).sort()[0];
   const last = index.instruments.map((i) => i.last_day).sort().slice(-1)[0];
   const newest = [...all].filter((e) => e.name).sort((a, b) => b.startMs - a.startMs)[0];
@@ -200,8 +229,10 @@ export default function Home() {
     lat: e.lat,
     href: eventHref({ name: e.name, cand_id: e.cand }),
     provisional: e.provisional,
+    beam: e.beam,
     rows: [
       ["", e.name ? displayName(e.name) : "Provisional"],
+      ...(e.beam ? [["", "Electron beam: source near a footpoint of the field line through the spacecraft"] as [string, string]] : []),
       ["Start", `${e.start.slice(0, 10)} ${e.start.slice(11, 23)} UTC`],
       ["Duration", `${Math.round(e.duration)} µs`],
       ["False-alarm rate", `${sci(e.fa)} yr⁻¹`],
@@ -226,7 +257,16 @@ export default function Home() {
           </h1>
           <p className="mt-6 secondary prose" style={{ maxWidth: "34em", fontSize: 18, lineHeight: 1.6 }}>
             {nFinal.toLocaleString("en")} TGFs found by {index.instruments.map((i) => i.instrument).join(", ")} from {first} to{" "}
-            {last}, updated every hour. Each has a permanent name and a page with its light curves and the tests of its selection.
+            {last},{" "}
+            {nBeams > 0 && (
+              <>
+                <button className="link-btn" style={{ fontSize: "inherit" }} onClick={showBeams}>
+                  {nBeams} of them electron beams
+                </button>
+                ,{" "}
+              </>
+            )}
+            updated every hour. Each has a permanent name and a page with its light curves and the tests of its selection.
           </p>
           <form
             className="mt-10 flex items-baseline gap-4 flex-wrap"
@@ -255,7 +295,7 @@ export default function Home() {
                 Latest <Link href={eventHref({ name: newest.name, cand_id: newest.cand })}>{displayName(newest.name!)}</Link>, {newest.start.slice(0, 10)}
               </span>
             )}
-            <span>Updated {ago(index.generated_at)}</span>
+            <span>Updated {updatedAt(index.generated_at)}, {ago(index.generated_at)}</span>
             <a href="#data">Download the catalog</a>
             <a href="#cite">How to cite</a>
           </p>
@@ -266,6 +306,14 @@ export default function Home() {
         <header className="margin-note caption">
           <h2 className="section-title mb-3">Find events</h2>
           <p>Drag on the map to select a region, or across the bars to select a span of time; click elsewhere or right-click to clear. The table lists what is selected.</p>
+          <span className="flex flex-col gap-1 mt-4">
+            {TYPES.map(([t, label]) => (
+              <button key={t} className="opt self-start" aria-pressed={type === t} onClick={() => setType(t)}>
+                {label}
+              </button>
+            ))}
+          </span>
+          <p className="mt-3">Squares are electron beams, TGFs whose electrons are guided along the geomagnetic field to the spacecraft. Like every event they are placed at the sub-satellite point; their source lies near one of the two footpoints of the field line through the spacecraft, in either hemisphere.</p>
           <p className="mt-3">To zoom, pinch on a trackpad, hold Ctrl or ⌘ and scroll, or use + and −. To pan when zoomed in, swipe with two fingers, or drag with the middle button or with Space held.</p>
           <p className="mt-3">The tint on the map is where the detectors observe: within the inclination of the orbit, 43° for Insight-HXMT, and outside the South Atlantic Anomaly, where they are switched off.</p>
           {many && (
@@ -366,7 +414,12 @@ export default function Home() {
                   {regionText(region)} <button className="link-btn" aria-label="Remove" onClick={() => setRegion(null)}>×</button>
                 </span>
               )}
-              <button className="link-btn" onClick={() => { setSels({}); setRegion(null); }}>Clear all</button>
+              {type !== "all" && (
+                <span>
+                  {TYPES.find(([t]) => t === type)![1]} <button className="link-btn" aria-label="Remove" onClick={() => setType("all")}>×</button>
+                </span>
+              )}
+              <button className="link-btn" onClick={() => { setSels({}); setRegion(null); setType("all"); }}>Clear all</button>
             </div>
           )}
           <EventTable events={picked} showDetector={many} />

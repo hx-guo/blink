@@ -112,6 +112,13 @@ export default function EventView({ event, head }: { event: EventRecord; head: R
               . It is named once the selection is complete.
             </p>
           )}
+          {event.electron_beam === 1 && (
+            <p className="caption mt-4" style={{ maxWidth: "36em" }}>
+              <span className="badge mr-2">Electron beam</span>
+              The electrons and positrons of a TGF, guided along the geomagnetic field to the spacecraft. The source lies near one of the two
+              footpoints of the field line through the spacecraft, in either hemisphere, not necessarily below it.
+            </p>
+          )}
           <div className="mt-10 grid gap-8" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", maxWidth: 820 }}>
             <Figure value={`${Math.round(d)} µs`} label="duration" />
             <Figure value={event.count} label="counts" />
@@ -161,7 +168,8 @@ export default function EventView({ event, head }: { event: EventRecord; head: R
         title="Position"
         note={
           <p className="tabular">
-            Sub-satellite point at the peak: {lat(event.latitude)}, {lon(event.longitude)}, {event.altitude_km.toFixed(0)} km up. The tint is where the detectors observe.
+            Sub-satellite point at the peak: {lat(event.latitude)}, {lon(event.longitude)}, {event.altitude_km.toFixed(0)} km up.
+            {event.electron_beam === 1 && " As an electron beam, its source lies near a footpoint of the field line through the spacecraft, in either hemisphere."} The tint is where the detectors observe.
           </p>
         }
       >

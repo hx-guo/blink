@@ -19,6 +19,8 @@ export type MapEvent = {
   lat: number;
   href: string;
   provisional: boolean;
+  /** 电子束：画成方块 */
+  beam: boolean;
   rows: [string, string][];
 };
 
@@ -156,10 +158,11 @@ export default function EventMap({
     },
   });
 
-  const ordered = useMemo(
-    () => (highlight ? [...events.filter((e) => !highlight.has(e.key)), ...events.filter((e) => highlight.has(e.key))] : events),
-    [events, highlight],
-  );
+  // 画的顺序：选中的在上，同层里电子束在上（只有几个，别被盖住）
+  const ordered = useMemo(() => {
+    const rank = (e: MapEvent) => (highlight?.has(e.key) ? 2 : 0) + (e.beam ? 1 : 0);
+    return [...events].sort((a, b) => rank(a) - rank(b));
+  }, [events, highlight]);
   // 点的全图坐标，按画的顺序（选中的在上）
   const pts = useMemo(() => ordered.map((e) => (projection([e.lon, e.lat]) ?? [0, 0]) as [number, number]), [ordered, projection]);
   /**
@@ -276,7 +279,14 @@ export default function EventMap({
     ctx.lineJoin = "round";
     ctx.stroke(v.z < 2.5 ? shapes.coarse : shapes.fine);
 
-    // 点：设备像素里逐个画圆（叠在一起处更深，密集区看得出来）；图框外的跳过。暂定事件画成空心
+    // 点：设备像素里逐个画圆（叠在一起处更深，密集区看得出来）；图框外的跳过。暂定事件画成空心。
+    // 电子束画成方块，面积略大于圆点
+    const mark = (X: number, Y: number, r: number, beam: boolean) => {
+      ctx.beginPath();
+      if (beam) ctx.rect(X - r * 1.05, Y - r * 1.05, r * 2.1, r * 2.1);
+      else ctx.arc(X, Y, r, 0, 2 * Math.PI);
+      ctx.fill();
+    };
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     const ink = col("--ink"), accent = col("--accent"), surface = col("--surface");
     for (let i = 0; i < ordered.length; i++) {
@@ -288,15 +298,12 @@ export default function EventMap({
       const on = !highlight || highlight.has(e.key);
       const picked = highlight && on;
       ctx.globalAlpha = on ? (picked ? 0.9 : 0.42) : 0.08;
+      if (e.beam && on) ctx.globalAlpha = 0.9;
       ctx.fillStyle = picked && !e.provisional ? accent : ink;
-      ctx.beginPath();
-      ctx.arc(X, Y, r, 0, 2 * Math.PI);
-      ctx.fill();
+      mark(X, Y, e.beam ? r * 1.25 : r, e.beam);
       if (e.provisional) {
         ctx.fillStyle = surface;
-        ctx.beginPath();
-        ctx.arc(X, Y, Math.max(0.25, r - 0.8 * dpr), 0, 2 * Math.PI);
-        ctx.fill();
+        mark(X, Y, Math.max(0.25, (e.beam ? r * 1.25 : r) - 0.8 * dpr), e.beam);
       }
     }
     ctx.globalAlpha = 1;

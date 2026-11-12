@@ -146,8 +146,11 @@ export function ZoomBar({
   onZoom,
   onFit,
   onReset,
+  selectable = true,
 }: {
   zoomed: boolean;
+  /** 图不能选取时（只看的图）不放“放大到所选” */
+  selectable?: boolean;
   onZoom: (factor: number) => void;
   /** 有选择时才给 */
   onFit?: () => void;
@@ -166,7 +169,7 @@ export function ZoomBar({
   );
   return (
     <div className="caption flex items-baseline justify-end gap-3 flex-wrap">
-      {btn("zoom to selection", !!onFit, () => onFit?.())}
+      {selectable && btn("zoom to selection", !!onFit, () => onFit?.())}
       {btn("full view", zoomed, onReset)}
       {btn("−", zoomed, () => onZoom(1 / 2), "Zoom out")}
       {btn("+", true, () => onZoom(2), "Zoom in")}

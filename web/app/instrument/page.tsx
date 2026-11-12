@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import Bars, { type Bin } from "@/components/Bars";
+import RangeBrush from "@/components/RangeBrush";
 import RateMap, { type RateCell } from "@/components/RateMap";
 import { Loading, Notice, PageLoading } from "@/components/Shell";
 import { COVERAGE } from "@/lib/coverage";
-import { sci, utc, years } from "@/lib/format";
+import { BASE, sci, utc, years } from "@/lib/format";
 import type { Index } from "@/lib/types";
 import { useJson, useParam } from "@/lib/useData";
 import { useCatalogs } from "@/lib/useCatalogs";
@@ -77,7 +78,7 @@ function logBins(values: number[], lo: number, hi: number, perDecade: number, fm
 const fmtUs = (x: number) => (x >= 1000 ? `${+(x / 1000).toPrecision(2)} ms` : `${+x.toPrecision(2)} µs`);
 const rate = (v: number) => String(+v.toFixed(3));
 
-function Figure({ label, value }: { label: string; value: string }) {
+function Figure({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div>
       <div className="tabular" style={{ fontSize: 40, lineHeight: 1.1 }}>{value}</div>
@@ -110,18 +111,20 @@ export default function InstrumentPage() {
   const live = exposure?.live_seconds ?? inst.searched_seconds;
   const yr = years(live);
 
-  // 率只用已确认事件
+  // 统计只用已确认事件；率另外不含电子束：它们的星下点不是源的位置
   const fin = cat ? (cat.columns.status as string[]).flatMap((s, i) => (s === "final" ? [i] : [])) : [];
   const col = <T,>(k: string) => fin.map((i) => cat!.columns[k][i] as T);
-  const fLat = col<number>("latitude");
-  const fLon = col<number>("longitude");
+  const forRate = fin.filter((i) => Number(cat!.columns.electron_beam?.[i]) !== 1);
+  const rateCol = <T,>(k: string) => forRate.map((i) => cat!.columns[k][i] as T);
+  const fLat = rateCol<number>("latitude");
+  const fLon = rateCol<number>("longitude");
   // 纬度：1° 带并成 5° 箱，只画 ±45°
   const latEvents = new Array(180).fill(0);
   fLat.forEach((l) => (latEvents[Math.min(179, Math.floor(l + 90))] += 1));
   const lat5 = (arr: number[]) => Array.from({ length: 36 }, (_, k) => arr.slice(k * 5, k * 5 + 5).reduce((a, b) => a + b, 0));
   // 视太阳时：目录的 solar_time 列，与曝光同一公式
   const lstEvents = new Array(48).fill(0);
-  col<string>("solar_time").forEach((t) => {
+  rateCol<string>("solar_time").forEach((t) => {
     const h = Number(t.slice(0, 2)) + Number(t.slice(3, 5)) / 60;
     lstEvents[Math.min(47, Math.floor(h * 2))] += 1;
   });
@@ -155,7 +158,7 @@ export default function InstrumentPage() {
             <Figure value={inst.n_final.toLocaleString("en")} label="confirmed TGFs" />
             <Figure value={yr.toFixed(2)} label="years of live time" />
             <Figure value={(inst.n_final / yr).toFixed(0)} label="TGFs per year of live time" />
-            <Figure value={String(inst.electron_beams)} label="electron beams, flagged" />
+            <Figure value={<a href={`${BASE}/?type=beams`}>{inst.electron_beams}</a>} label="electron beams, flagged" />
           </div>
         </div>
       </section>
@@ -164,6 +167,7 @@ export default function InstrumentPage() {
         <header className="margin-note caption">
           <h2 className="section-title mb-3">Rate</h2>
           <p>Confirmed TGFs divided by the live time of the search at the same place or time: the rate does not depend on where the satellite spends its time.</p>
+          <p className="mt-3">Electron beams are left out: the sub-satellite point is not where their source is.</p>
           <p className="mt-3">Hatched: the South Atlantic Anomaly, where the detectors are switched off. Cells with less than a day of live time are left blank.</p>
         </header>
         <div className="flex flex-col gap-14">
@@ -196,10 +200,16 @@ export default function InstrumentPage() {
       <section className="margin-grid section">
         <header className="margin-note caption">
           <h2 className="section-title mb-3">Events</h2>
-          <p>Duration is the best interval of the search, from the first to the last count of the most significant window. Counts are the events in that interval.</p>
+          <p>The number of TGFs by date; zoom as on the catalog page, drag to pan, and hover over a bar for its count.</p>
+          <p className="mt-3">Duration is the best interval of the search, from the first to the last count of the most significant window. Counts are the events in that interval.</p>
         </header>
         {cat ? (
           <div className="grid grid-cols-1 gap-12 lg:grid-cols-2">
+            <div className="lg:col-span-2">
+              <Chart title="By date">
+                <RangeBrush kind="time" values={col<string>("start").map((t) => Date.parse(t))} selection={null} tick={String} bins={112} />
+              </Chart>
+            </div>
             <Chart title="Duration">
               <Bars label="Number of TGFs by duration" bins={logBins(col<number>("duration_us").filter((d) => d > 0), 10, 1000, 8, fmtUs)} endTick="1 ms" unit=" TGFs" />
             </Chart>

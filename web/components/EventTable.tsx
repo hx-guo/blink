@@ -10,6 +10,8 @@ export type Ev = {
   cand: string;
   instrument: string;
   provisional: boolean;
+  /** 电子束（TGF 的一个子类，电子沿磁力线到卫星） */
+  beam: boolean;
   start: string;
   startMs: number;
   duration: number;
@@ -121,6 +123,7 @@ export default function EventTable({ events, caption, showDetector = true }: { e
                   <Link href={eventHref({ name: e.name, cand_id: e.cand })} style={{ fontSize: 16 }}>
                     {e.name ? `TGF ${e.name}` : "Provisional event"}
                   </Link>
+                  {e.beam && <span className="badge ml-2">electron beam</span>}
                 </td>
                 {showDetector && <td>{e.instrument}</td>}
                 <td>{e.start.slice(0, 10)}</td>

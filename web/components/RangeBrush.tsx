@@ -128,7 +128,8 @@ export default function RangeBrush({
   kind: "time" | "log";
   values: number[];
   selection: [number, number] | null;
-  onChange: (s: [number, number] | null) => void;
+  /** 不给时只看不选：左键拖动也是平移 */
+  onChange?: (s: [number, number] | null) => void;
   /** 刻度标签，参数为原始单位（时间轴自己写刻度，此函数只用于对数量） */
   tick: (v: number) => string;
   bins?: number;
@@ -241,23 +242,27 @@ export default function RangeBrush({
 
   return (
     <div className="flex flex-col gap-2">
-      <ZoomBar zoomed={zoomed} onZoom={(f) => zoomAt(f)} onFit={selection ? fit : undefined} onReset={() => anim.to([0, 1])} />
+      <ZoomBar zoomed={zoomed} selectable={!!onChange} onZoom={(f) => zoomAt(f)} onFit={selection ? fit : undefined} onReset={() => anim.to([0, 1])} />
       <div ref={scaleRef}>
         <svg
           ref={setSvg}
           viewBox={`0 0 ${W} ${H}`}
           className="w-full h-auto select-none"
-          style={{ touchAction: "none", cursor: pan ? "grabbing" : space ? "grab" : "crosshair" }}
-          role="slider"
-          aria-label="Drag to select a range, right-click to clear; Ctrl or ⌘ and scroll to zoom; drag with the middle button, or with Space held, to pan"
+          style={{ touchAction: "none", cursor: pan ? "grabbing" : space || !onChange ? "grab" : "crosshair" }}
+          role={onChange ? "slider" : "img"}
+          aria-label={
+            onChange
+              ? "Drag to select a range, right-click to clear; Ctrl or ⌘ and scroll to zoom; drag with the middle button, or with Space held, to pan"
+              : "Ctrl or ⌘ and scroll to zoom; drag to pan"
+          }
           onContextMenu={(e) => {
             // 右键取消选取
             e.preventDefault();
-            if (selection) onChange(null);
+            if (selection) onChange?.(null);
           }}
           onPointerDown={(e) => {
             (e.target as Element).setPointerCapture?.(e.pointerId);
-            if (isPanPress(e, space)) {
+            if (isPanPress(e, space) || (!onChange && e.button === 0)) {
               e.preventDefault();
               return setPan({ x0: e.clientX, view: anim.current() });
             }
@@ -280,10 +285,10 @@ export default function RangeBrush({
               const j = edges.findIndex((v, i) => i < edges.length - 1 && drag.from >= v && drag.from < edges[i + 1]);
               const [a, b] = j >= 0 ? snap(edges[j], edges[j + 1]) : [0, 0];
               const same = selection && Math.abs(t(selection[0]) - a) < 1e-6 && Math.abs(t(selection[1]) - b) < 1e-6;
-              onChange(j < 0 || !counts[j] || same ? null : [inv(a), inv(b)]);
+              onChange?.(j < 0 || !counts[j] || same ? null : [inv(a), inv(b)]);
             } else {
               const [a, b] = snap(drag.from, drag.to);
-              onChange([inv(a), inv(b)]);
+              onChange?.([inv(a), inv(b)]);
             }
             setDrag(null);
           }}

@@ -15,12 +15,25 @@ export function ago(t: string): string {
   return `${Math.round(h / 24)} days ago`;
 }
 
+/** 更新时刻，到分钟，UTC：2026-11-12 08:16 UTC */
+export const updatedAt = (t: string) => `${utc(t, 0).slice(0, 16)} UTC`;
+
+/**
+ * 读者所在时区的同一时刻：16:16 GMT+8；与 UTC 不在同一天时带上日期。读者就在 UTC 时区时不写。
+ */
+function localTime(t: string): string | null {
+  const d = new Date(t);
+  if (d.getTimezoneOffset() === 0) return null;
+  const time = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+  const day = d.toLocaleDateString("en-CA");
+  return day === t.slice(0, 10) ? time : `${day} ${time}`;
+}
+
 /** 页头：刊名、导航与最近一次更新（index.json，运行时取） */
 export function Header() {
   const { data: index } = useJson<Index>("index.json");
   const demo = index?.instruments.some((i) => i.demo);
   const unvalidated = index?.instruments.filter((i) => !i.public) ?? [];
-  const last = index?.instruments.map((i) => i.last_day).sort().slice(-1)[0];
   return (
     <header className="page pt-10">
       <div className="flex items-baseline gap-10 flex-wrap pb-4" style={{ borderBottom: "0.5px solid var(--border-strong)" }}>
@@ -35,8 +48,10 @@ export function Header() {
           <Link href="/about/" className="nav">About</Link>
         </nav>
         {index && (
-          <span className="ml-auto label muted" title={`Pipeline run ${utc(index.generated_at, 0)} UTC; data through ${last}`}>
-            Updated {ago(index.generated_at)}
+          <span className="ml-auto label" style={{ color: "var(--text-primary)" }}>
+            Updated <span className="tabular">{updatedAt(index.generated_at)}</span>
+            {localTime(index.generated_at) && <span className="tabular secondary"> ({localTime(index.generated_at)})</span>}
+            <span className="muted"> · {ago(index.generated_at)}</span>
           </span>
         )}
       </div>
