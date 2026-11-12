@@ -31,8 +31,13 @@ function tick(axis: Axis, v: number): string {
   return sci(v, 0).replace(/^1×/, "");
 }
 
+/** 时间的选择按天，放大后可按小时；不在零点的端点写到分钟 */
+const hm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 function rangeText(axis: Axis, [a, b]: [number, number]): string {
-  if (axis === "startMs") return a + DAY >= b ? iso(a) : `${iso(a)} – ${iso(b - DAY)}`;
+  if (axis === "startMs") {
+    if (a % DAY || b % DAY) return iso(a) === iso(b - 1) ? `${iso(a)} ${hm(a)} – ${hm(b)} UTC` : `${iso(a)} ${hm(a)} – ${iso(b)} ${hm(b)} UTC`;
+    return a + DAY >= b ? iso(a) : `${iso(a)} – ${iso(b - DAY)}`;
+  }
   if (axis === "duration") return `${Math.round(a)} – ${Math.round(b)} µs`;
   return `${sci(a)} – ${sci(b)} yr⁻¹`;
 }
@@ -89,7 +94,9 @@ function parseQuery(q: string): { name: string } | { span: [number, number] } | 
   return one ? { span: one } : null;
 }
 
-const regionText = ([w, e, s, n]: Region) => `${fmtLat(s).replace(".00", "")} to ${fmtLat(n).replace(".00", "")}, ${fmtLon(w).replace(".00", "")} to ${fmtLon(e).replace(".00", "")}`;
+/** 区域的界：放大后框选到 0.1° 或 0.01°，写出实际的位数 */
+const deg = (x: number, pos: string, neg: string) => `${+Math.abs(x).toFixed(2)}°${x < 0 ? neg : pos}`;
+const regionText = ([w, e, s, n]: Region) => `${deg(s, "N", "S")} to ${deg(n, "N", "S")}, ${deg(w, "E", "W")} to ${deg(e, "E", "W")}`;
 
 /** 选中事件的全部列，CSV */
 function downloadCsv(catalogs: Catalog[], keys: Set<string>) {
@@ -254,7 +261,8 @@ export default function Home() {
       <section id="find" className="margin-grid section">
         <header className="margin-note caption">
           <h2 className="section-title mb-3">Find events</h2>
-          <p>Drag on the map to select a region, or across the bars to select a span of time. The table lists what is selected.</p>
+          <p>Drag on the map to select a region, or across the bars to select a span of time; click elsewhere or right-click to clear. The table lists what is selected.</p>
+          <p className="mt-3">To zoom, pinch on a trackpad, hold Ctrl or ⌘ and scroll, or use + and −. To pan when zoomed in, swipe with two fingers, or drag with the middle button or with Space held.</p>
           <p className="mt-3">The tint on the map is where the detectors observe: within the inclination of the orbit, 43° for Insight-HXMT, and outside the South Atlantic Anomaly, where they are switched off.</p>
           {many && (
             <span className="flex flex-col gap-1 mt-4">
@@ -291,7 +299,7 @@ export default function Home() {
                     <span className="muted">to</span>
                     <DateField
                       label="To"
-                      value={sels.startMs ? iso(sels.startMs[1] - DAY) : ""}
+                      value={sels.startMs ? iso(Math.ceil(sels.startMs[1] / DAY) * DAY - DAY) : ""}
                       onCommit={(d) => setSel("startMs", d == null ? null : [Math.min(sels.startMs ? sels.startMs[0] : d, d), d + DAY])}
                     />
                   </span>
