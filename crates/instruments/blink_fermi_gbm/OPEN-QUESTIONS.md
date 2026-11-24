@@ -1015,3 +1015,39 @@ HXMT 实测本底抽稀 20 倍半宽只从 0.0770 动到 0.0760，据此立了 0
 **顺带（Fano 那件事的第一步）**：GBM 候选 `count` 中位 **10**（p10 8、p90 15），
 `mean`（两组之和）中位 **0.789** ⇒ **逐组 λ 中位约 0.40**。
 与 GECAM（k=8）同量级、比 HXMT（k=33）低得多，**所以 GBM 大概率能直接测而不必外推**。
+
+### 29. 复核接上了，2012-11..2016-07 跑出目录，与第二版目录对账（2026-10-26）
+
+`blink vet --instrument fermi-gbm`：GRB 判据**不分组**（14 路朝向各不相同，GRB 的超出本来就
+不均匀；分组占比挡的是 HXMT 单机箱时间标签错，这里没有对应物），单组时只看 `Z`；没有 ACD，
+不做电子束检验。事例与搜索同取 `Chunk::events_in_gti`。曝光按 `gti_union` 每秒采点。
+
+**镜像里的 gzip 尾部垃圾。** 2013-07 起一批 BGO 逐小时 TTE 在 gzip 流之后还有几百 kB 垃圾
+（`glg_tte_b0_130801_00z_v00.fit.gz` 余 447287 字节）。gzip(1) 与 cfitsio 忽略它，fitsio-pure
+当作下一个成员解、报 invalid gzip header，183 天 3865 小时被记成 `corrupt_data`。已改：
+`io::file::open_fits` 逐成员解、遇非 gzip 即停，各成员照样验 CRC-32 与长度。其余 1117 天的
+4468 个产物文件与改前逐字节相同。
+
+查清了（2026-10-27，`/scratchfs2/gecam/guohx/gztail`）：这 3865 小时的 7730 个 BGO 文件逐个全解，
+6245 个是"完整的流 + 它自己最后一段的重复"（重复段 15671 字节到 11.8 MB，下载续传时末段写了
+两遍），1468 个完好（同一小时另一路坏），17 个真坏（16 个截断、1 个 deflate 数据损坏，都是
+2021-01 写入的），没有别的形态。所以不是 Fermi 的产品问题，也不是 fitsio-pure 的 bug：它到
+0.22.0 都有意把尾部非零字节当错误（自带 `trailing_garbage_is_an_error` 测试）。各家对照
+（同一小 FITS 的 9 种 gzip 封装）：gzip(1) 对重复段/垃圾报警告照解；cfitsio 4.6.0 只解第一个
+成员，后面一概不看，合法的多成员文件反而读不全；astropy 8.0.1 对 CRC 错不报错；Python gzip 与
+fitsio-pure 一样严格。`open_fits` 的行为与 gzip(1) 相同。截去重复段后原版 fitsio-pure 读出的
+结果与 `open_fits` 相同，解压字节 sha256 一致。17 个坏文件照旧记 `corrupt_data`，需重新下载。
+其他仪器（HXMT 1K/1B、GECAM、GRM、GRID）的输入目录共约 550 万个文件，没有一个 .gz，读取器
+碰不到 gzip。
+
+镜像文件属主 hxmtdata、644，我们截不了。截重复段的脚本与清单在 `gztail/fix_dup_tail.py`、
+`gztail/dup.txt`（先全解验 CRC、确认是末段重复才截，截后再验，保留 mtime；默认只演练，
+`--apply` 才动），只读演练 6245 个全为可截、共 6.7 GB，留给维护者跑。不另存截好的副本：
+`open_fits` 已读得对，结果与截后相同。
+
+运行 `/scratchfs2/gecam/guohx/gbm2016`（只有 2 路 BGO 的连续 TTE），1300 天、活时间 3.09 年：
+池 12406 → fa ≤ 1e-5 2242 → 列车 19（GRB 130427A 期间，按池定阈 = 34）→ GRB 4 → 目录 2219
+（final 2215）。对第二版目录（有搜索时长的天上 2754 个）：BGO 计数 ≥ 20 的找回 89.5%
+（1183/1322），全部 66.3%；BGO < 20 的 44.9%，那些主要靠 NaI 发现。不在目录里的 final 394 个，
+WWLLN 关联 41 个（偶然 0.4）；全部 final 关联 31.6%（偶然 7.1），HXMT 回放是 33.1%。
+比对脚本 `tgf_pipeline/scripts/gbm_compare.py`。

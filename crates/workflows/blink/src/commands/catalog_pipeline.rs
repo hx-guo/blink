@@ -138,6 +138,11 @@ impl Rejection {
 /// 缺口都按它
 pub const DEFAULT_SETTLE_DAYS: i64 = 7;
 
+/// GRB 判据的最大组占比；不分组的仪器（GBM）没有这个量，留空
+fn group_share(vet: &&Vet) -> Option<String> {
+    (vet.grb.group_excess.len() > 1).then(|| format!("{:.3}", vet.grb.max_group_share))
+}
+
 pub fn cmd_catalog_pipeline<I: Instrument>(
     data: &Path,
     out_dir: &Path,
@@ -311,7 +316,7 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
                 .format("%H:%M:%S"),
             neighbors[i],
             vet.and_then(|v| v.grb.z).map(|z| format!("{z:.2}")).unwrap_or_default(),
-            vet.map(|v| format!("{:.3}", v.grb.max_group_share)).unwrap_or_default(),
+            vet.and_then(group_share).unwrap_or_default(),
             beam.map(|b| (b.flagged as u8).to_string()).unwrap_or_default(),
             beam.map(|b| format!("{:.3e}", b.p)).unwrap_or_default(),
             vet.map(|v| format!("{:.3}", v.det_share_max)).unwrap_or_default(),
@@ -337,13 +342,15 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
             reason.as_str(),
             neighbors[*i],
             vet.and_then(|v| v.grb.z).map(|z| format!("{z:.2}")).unwrap_or_default(),
-            vet.map(|v| format!("{:.3}", v.grb.max_group_share)).unwrap_or_default(),
+            vet.and_then(group_share).unwrap_or_default(),
         ));
     }
     fs::write(out_dir.join("rejected.csv"), rejected_rows).expect("failed to write rejected.csv");
 
     let n_train = n_significant - n_after_train;
-    let manifest = serde_json::json!({
+    // 电子束检验只在有 ACD 的仪器上做（vet 给出 electron_beam）
+    let has_beam_test = vets.values().any(|v| v.electron_beam.is_some());
+    let mut manifest = serde_json::json!({
         "instrument": I::name(),
         "slug": slug,
         "generated_at": time_string(&Utc::now()),
@@ -365,10 +372,9 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
             "train_threshold": threshold,
             "train_threshold_fixed": fixed_train_threshold.is_some(),
             "missing_data_settle_days": settle_days,
-            "grb_rule": "Z > 5 in [-0.1, +0.3) s outside the candidate, largest box share < 0.6",
+            "grb_rule": "Z > 5 in [-0.1, +0.3) s outside the candidate; with several detector groups \
+                         (HXMT/HE: boxes), largest group share < 0.6",
             "grb_same_burst_s": SAME_BURST_S,
-            "electron_beam_p": BEAM_P_THRESHOLD,
-            "electron_beam_top_share_reference": TOP_SHARE_REFERENCE,
         },
         "counts": {
             "pool": n_pool,
@@ -383,6 +389,10 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
             "electron_beams": n_beams,
         },
     });
+    if has_beam_test {
+        manifest["selection"]["electron_beam_p"] = serde_json::json!(BEAM_P_THRESHOLD);
+        manifest["selection"]["electron_beam_top_share_reference"] = serde_json::json!(TOP_SHARE_REFERENCE);
+    }
     let exposure = serde_json::json!({
         "instrument": I::name(),
         "live_seconds": live_seconds,
