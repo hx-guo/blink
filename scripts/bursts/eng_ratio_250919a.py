@@ -3,24 +3,18 @@
 
 Drives the original per-frame pipeline (per_burst_eng_ratio.compute_ratio,
 met_sec join of engineering frames vs reconstructed events) with the
-250919A recon cache. Shims the missing `unwrap_large` module with the
-identical implementation kept in engineering_prediction._unwrap_large.
+250919A recon cache.  The Large unwrap is engineering_prediction._unwrap_large
+(fixed L/P = 0.3).
 
-Published numbers (2026-07):
-  full window T0-30..+70 : median 0.98, sigma_IQR 0.03, 100 bins
+Published numbers (2026-12, fixed L/P = 0.3):
+  full window T0-30..+70 : median 0.99, sigma_IQR 0.01, 100 bins
   saturated phase +4..+13: median 1.00, sigma_IQR 0.02, 9 bins
 
 Run:  .venv/bin/python scripts/bursts/eng_ratio_250919a.py
 """
-import sys, types
 import sys as _sys; from pathlib import Path as _Path; _sys.path[:0] = [str(_Path(__file__).resolve().parent / _d) for _d in (".", "../lib", "../saturation",)]  # sibling and shared script modules
 import numpy as np
 from astropy.time import Time
-from engineering_prediction import _unwrap_large
-
-shim = types.ModuleType("unwrap_large")
-shim.unwrap_large = _unwrap_large
-sys.modules["unwrap_large"] = shim
 import per_burst_eng_ratio as P
 
 HEP = Time("2012-01-01T00:00:00", scale="utc")

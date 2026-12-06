@@ -20,8 +20,8 @@ import pandas as pd
 from astropy.io import fits
 from scipy.interpolate import RegularGridInterpolator
 
-import sys as _sys; from pathlib import Path as _Path; _sys.path[:0] = [str(_Path(__file__).resolve().parent / _d) for _d in (".",)]  # sibling and shared script modules
-from unwrap_large import unwrap_large
+import sys as _sys; from pathlib import Path as _Path; _sys.path[:0] = [str(_Path(__file__).resolve().parent / _d) for _d in (".", "../lib",)]  # sibling and shared script modules
+from engineering_prediction import _unwrap_large as unwrap_large  # fixed L/P = 0.3
 
 BLINK = Path(__file__).resolve().parents[2]
 os.chdir(BLINK)
@@ -31,7 +31,7 @@ L_CYC_TO_SEC = 16e-6
 BOX_OFFSET = {"A": 0, "B": 6, "C": 12}
 BOX_CODE = {"A": "0766", "B": "1009", "C": "1781"}
 
-C25 = json.loads(Path("/tmp/per_det_25param.json").read_text())
+C25 = json.loads(Path(os.environ.get("C25_JSON", "/tmp/per_det_25param.json")).read_text())
 A_DET = np.array(C25["a_det"])
 ALPHA = C25["alpha"]; MU_M = C25["mu_m"]; K_M = C25["k_m"]
 AMP0 = C25["amp0"]; MU_T = C25["mu_t"]; K_T = C25["k_t"]; C0 = C25["C0"]
