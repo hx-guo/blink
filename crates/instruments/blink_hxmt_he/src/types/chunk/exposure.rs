@@ -57,21 +57,11 @@ impl Chunk {
 
     pub(super) fn exposure_samples_impl(&self, step: f64) -> Vec<ExposureSample> {
         let positions = Trajectory::<MissionElapsedTime<HxmtHe>, Position>::from(&self.orbit_file);
-        let mut samples = Vec::new();
-        for [a, b] in self.live_segments() {
-            let mut t = a;
-            while t < b {
-                // 每个采样点代表 [t, t + step) 与段的交集
-                let seconds = (b - t).min(step);
-                let met = t + seconds / 2.0;
-                let position = positions
-                    .interpolate(MissionElapsedTime::new(met))
-                    .map(|p| p.state);
-                samples.push(ExposureSample { met, seconds, position });
-                t += step;
-            }
-        }
-        samples
+        ExposureSample::along(self.live_segments(), step, |met| {
+            positions
+                .interpolate(MissionElapsedTime::new(met))
+                .map(|p| p.state)
+        })
     }
 }
 

@@ -56,7 +56,7 @@ pub enum TopCommands {
         instrument: Instrument,
     },
     /// Vet candidates (GRB extended-emission rule, ACD electron-beam test where there are ACDs,
-    /// light curves); hxmt-he and fermi-gbm.
+    /// instrument-specific checks, light curves).
     /// Day mode reads YYYYMMDD_signals.json and writes YYYYMMDD_vet.json next to it;
     /// list mode appends the verdict columns to any CSV with start/stop columns.
     Vet {
@@ -72,9 +72,10 @@ pub enum TopCommands {
         /// Output CSV of --list mode
         #[arg(short, long)]
         out: Option<PathBuf>,
-        /// Only candidates with false_positive_per_year <= this (day mode)
-        #[arg(long, default_value_t = 1e-5)]
-        max_fa: f64,
+        /// Only candidates with false_positive_per_year <= this (day mode). Default: the
+        /// instrument's selection threshold
+        #[arg(long)]
+        max_fa: Option<f64>,
         /// Rewrite vet files even if newer than their sources (day mode)
         #[arg(long)]
         force: bool,
@@ -84,7 +85,7 @@ pub enum TopCommands {
         /// This worker's index in [0, workers)
         #[arg(long, default_value_t = 0)]
         worker: usize,
-        /// Instrument (only hxmt-he is implemented)
+        /// Instrument (--list: only hxmt-he)
         #[arg(long, value_enum, default_value_t = Instrument::HxmtHe)]
         instrument: Instrument,
     },
@@ -178,10 +179,15 @@ pub enum TopCommands {
         /// Root of the daily files (pipeline mode)
         #[arg(long, default_value = "data")]
         data: PathBuf,
-        /// Train threshold: candidates with more neighbors within ±10 min are removed
-        /// (pipeline mode). Fixed, so that a growing pool does not move it.
-        #[arg(long, default_value_t = blink_algorithms::train::TRAIN_THRESHOLD)]
-        train_threshold: u32,
+        /// Selection constants (pipeline mode): JSON object with the fields to change from the
+        /// instrument's built-in values, e.g. {"max_false_positive_per_year": 1e-3}.
+        /// Refused for an instrument whose selection is published (HXMT/HE)
+        #[arg(long)]
+        selection: Option<PathBuf>,
+        /// Fixed train threshold (pipeline mode): candidates with more neighbors within
+        /// ±10 min are removed. Default: the instrument's selection constants
+        #[arg(long)]
+        train_threshold: Option<u32>,
         /// Days after which an hour without data counts as settled (pipeline mode); before
         /// that its neighbours stay provisional, since the data may still arrive
         #[arg(long, default_value_t = crate::commands::catalog_pipeline::DEFAULT_SETTLE_DAYS)]

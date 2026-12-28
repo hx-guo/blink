@@ -17,6 +17,24 @@ use commands::reconstruct::cmd_reconstruct;
 use commands::report::cmd_report;
 use util::{filter_boxes, load_boxes, parse_epoch, warn_if_window_crosses_hour};
 
+/// 按 `--instrument` 选类型：`dispatch!(instrument, T => expr)`。新仪器只在这里登记一次。
+macro_rules! dispatch {
+    ($instrument:expr, $t:ident => $body:expr) => {
+        match $instrument {
+            Instrument::HxmtHe => { type $t = blink_hxmt_he::types::HxmtHe; $body }
+            Instrument::SvomGrm => { type $t = blink_svom_grm::types::SvomGrm; $body }
+            Instrument::FermiGbm => { type $t = blink_fermi_gbm::types::FermiGbm; $body }
+            Instrument::Grid02 => { type $t = blink_grid::types::Grid02; $body }
+            Instrument::Grid03b => { type $t = blink_grid::types::Grid03B; $body }
+            Instrument::Grid04 => { type $t = blink_grid::types::Grid04; $body }
+            Instrument::Grid07 => { type $t = blink_grid::types::Grid07; $body }
+            Instrument::GecamA => { type $t = blink_gecam::types::GecamA; $body }
+            Instrument::GecamB => { type $t = blink_gecam::types::GecamB; $body }
+            Instrument::GecamC => { type $t = blink_gecam::types::GecamC; $body }
+        }
+    };
+}
+
 fn main() {
     let cli = Cli::parse();
 
@@ -152,56 +170,12 @@ fn main() {
             eprintln!(
                 "TGF search {start} .. {end}  (worker {worker}/{workers}, {instrument:?})",
             );
-            match instrument {
-                Instrument::HxmtHe => blink_search::search_range::<blink_hxmt_he::types::HxmtHe>(
-                    start, end, workers, worker,
-                ),
-                Instrument::SvomGrm => blink_search::search_range::<blink_svom_grm::types::SvomGrm>(
-                    start, end, workers, worker,
-                ),
-                Instrument::FermiGbm => {
-                    blink_search::search_range::<blink_fermi_gbm::types::FermiGbm>(
-                        start, end, workers, worker,
-                    )
-                }
-                Instrument::Grid02 => blink_search::search_range::<blink_grid::types::Grid02>(
-                    start, end, workers, worker,
-                ),
-                Instrument::Grid03b => blink_search::search_range::<blink_grid::types::Grid03B>(
-                    start, end, workers, worker,
-                ),
-                Instrument::Grid04 => blink_search::search_range::<blink_grid::types::Grid04>(
-                    start, end, workers, worker,
-                ),
-                Instrument::Grid07 => blink_search::search_range::<blink_grid::types::Grid07>(
-                    start, end, workers, worker,
-                ),
-                Instrument::GecamA => blink_search::search_range::<blink_gecam::types::GecamA>(
-                    start, end, workers, worker,
-                ),
-                Instrument::GecamB => blink_search::search_range::<blink_gecam::types::GecamB>(
-                    start, end, workers, worker,
-                ),
-                Instrument::GecamC => blink_search::search_range::<blink_gecam::types::GecamC>(
-                    start, end, workers, worker,
-                ),
-            }
+            dispatch!(instrument, I => blink_search::search_range::<I>(start, end, workers, worker))
         }
         TopCommands::Wwlln {
             instrument,
             window_ms,
-        } => match instrument {
-            Instrument::HxmtHe => blink_wwlln::run::<blink_hxmt_he::types::HxmtHe>(window_ms),
-            Instrument::SvomGrm => blink_wwlln::run::<blink_svom_grm::types::SvomGrm>(window_ms),
-            Instrument::FermiGbm => blink_wwlln::run::<blink_fermi_gbm::types::FermiGbm>(window_ms),
-            Instrument::Grid02 => blink_wwlln::run::<blink_grid::types::Grid02>(window_ms),
-            Instrument::Grid03b => blink_wwlln::run::<blink_grid::types::Grid03B>(window_ms),
-            Instrument::Grid04 => blink_wwlln::run::<blink_grid::types::Grid04>(window_ms),
-            Instrument::Grid07 => blink_wwlln::run::<blink_grid::types::Grid07>(window_ms),
-            Instrument::GecamA => blink_wwlln::run::<blink_gecam::types::GecamA>(window_ms),
-            Instrument::GecamB => blink_wwlln::run::<blink_gecam::types::GecamB>(window_ms),
-            Instrument::GecamC => blink_wwlln::run::<blink_gecam::types::GecamC>(window_ms),
-        },
+        } => dispatch!(instrument, I => blink_wwlln::run::<I>(window_ms)),
         TopCommands::AcdAudit { list, out, scint } => {
             commands::acd_audit::cmd_acd_audit(&list, &out, &scint);
         }
@@ -219,19 +193,8 @@ fn main() {
             };
             let (from, to) = (parse(&from), parse(&to));
             assert!(workers >= 1 && worker < workers, "--worker out of range");
-            use blink_search::exposure::exposure_range as run;
-            match instrument {
-                Instrument::HxmtHe => run::<blink_hxmt_he::types::HxmtHe>(from, to, workers, worker, force),
-                Instrument::SvomGrm => run::<blink_svom_grm::types::SvomGrm>(from, to, workers, worker, force),
-                Instrument::FermiGbm => run::<blink_fermi_gbm::types::FermiGbm>(from, to, workers, worker, force),
-                Instrument::Grid02 => run::<blink_grid::types::Grid02>(from, to, workers, worker, force),
-                Instrument::Grid03b => run::<blink_grid::types::Grid03B>(from, to, workers, worker, force),
-                Instrument::Grid04 => run::<blink_grid::types::Grid04>(from, to, workers, worker, force),
-                Instrument::Grid07 => run::<blink_grid::types::Grid07>(from, to, workers, worker, force),
-                Instrument::GecamA => run::<blink_gecam::types::GecamA>(from, to, workers, worker, force),
-                Instrument::GecamB => run::<blink_gecam::types::GecamB>(from, to, workers, worker, force),
-                Instrument::GecamC => run::<blink_gecam::types::GecamC>(from, to, workers, worker, force),
-            }
+            use blink_search::exposure::exposure_range;
+            dispatch!(instrument, I => exposure_range::<I>(from, to, workers, worker, force))
         }
         TopCommands::Vet {
             from,
@@ -258,12 +221,12 @@ fn main() {
                 };
                 let (from, to) = (parse(&from.unwrap()), parse(&to.unwrap()));
                 assert!(workers >= 1 && worker < workers, "--worker out of range");
-                use commands::vet::cmd_vet_days as run;
-                match instrument {
-                    Instrument::HxmtHe => run::<blink_hxmt_he::types::HxmtHe>(from, to, workers, worker, max_fa, force),
-                    Instrument::FermiGbm => run::<blink_fermi_gbm::types::FermiGbm>(from, to, workers, worker, max_fa, force),
-                    other => panic!("vet: not implemented for {other:?} (hxmt-he, fermi-gbm)"),
-                }
+                use commands::vet::cmd_vet_days;
+                dispatch!(instrument, I => {
+                    use blink_algorithms::vet::VetSource as _;
+                    let max_fa = max_fa.unwrap_or(I::selection().max_false_positive_per_year);
+                    cmd_vet_days::<I>(from, to, workers, worker, max_fa, force)
+                })
             }
         }
         TopCommands::Export {
@@ -314,25 +277,21 @@ fn main() {
             data,
             train_threshold,
             train_threshold_from_pool,
+            selection,
             settle_days,
             instrument,
         } => match (out, out_dir) {
             (Some(out), _) => commands::catalog::cmd_catalog(&input, &out),
             (None, Some(dir)) => {
-                use commands::catalog_pipeline::cmd_catalog_pipeline as run;
-                let t = (!train_threshold_from_pool).then_some(train_threshold);
-                match instrument {
-                    Instrument::HxmtHe => run::<blink_hxmt_he::types::HxmtHe>(&data, &dir, t, settle_days),
-                    Instrument::SvomGrm => run::<blink_svom_grm::types::SvomGrm>(&data, &dir, t, settle_days),
-                    Instrument::FermiGbm => run::<blink_fermi_gbm::types::FermiGbm>(&data, &dir, t, settle_days),
-                    Instrument::Grid02 => run::<blink_grid::types::Grid02>(&data, &dir, t, settle_days),
-                    Instrument::Grid03b => run::<blink_grid::types::Grid03B>(&data, &dir, t, settle_days),
-                    Instrument::Grid04 => run::<blink_grid::types::Grid04>(&data, &dir, t, settle_days),
-                    Instrument::Grid07 => run::<blink_grid::types::Grid07>(&data, &dir, t, settle_days),
-                    Instrument::GecamA => run::<blink_gecam::types::GecamA>(&data, &dir, t, settle_days),
-                    Instrument::GecamB => run::<blink_gecam::types::GecamB>(&data, &dir, t, settle_days),
-                    Instrument::GecamC => run::<blink_gecam::types::GecamC>(&data, &dir, t, settle_days),
-                }
+                use commands::catalog_pipeline::{cmd_catalog_pipeline, selection_config};
+                dispatch!(instrument, I => {
+                    let config = selection_config::<I>(
+                        selection.as_deref(),
+                        train_threshold,
+                        train_threshold_from_pool,
+                    );
+                    cmd_catalog_pipeline::<I>(&data, &dir, &config, settle_days)
+                })
             }
             (None, None) => unreachable!("clap requires -o or --out-dir"),
         },

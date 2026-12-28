@@ -32,6 +32,11 @@ pub struct ExtendedEmissionConfig {
     /// （缺小时文件、饱和、停机），本底率不可信，`Z` 不给。原脚本的等价条件
     /// 是"本底里有空的 10 ms 箱"。
     pub max_background_gap: f64,
+    /// 计数率低的仪器按期望计数放宽缺口：实际上限取
+    /// `max(max_background_gap, 此值 / 本底率)`。`None` 只用固定的 `max_background_gap`。
+    /// 10 ms 在 400 c/s 下只有 4 个事例，几乎每个候选都会被当成有缺口；取 20 时整个
+    /// 本底区间里出现一次这么长的纯统计空白的机会约 N·e⁻²⁰。
+    pub gap_expected_counts: Option<f64>,
     pub z_threshold: f64,
     pub max_group_share: f64,
 }
@@ -43,6 +48,7 @@ impl Default for ExtendedEmissionConfig {
             background: [(-2.0, -0.5), (0.5, 2.0)],
             exclude_pad: 0.001,
             max_background_gap: 0.01,
+            gap_expected_counts: None,
             z_threshold: 5.0,
             max_group_share: 0.6,
         }
@@ -133,7 +139,15 @@ pub fn extended_emission<E: Event>(
     let max_excess = group_excess.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let max_group_share = max_excess / total_excess.max(1.0);
 
-    let z = (max_gap <= config.max_background_gap).then(|| {
+    let n_background = n_bg.iter().sum::<u32>();
+    let allowed_gap = match config.gap_expected_counts {
+        // 本底一个事例也没有就谈不上率，按固定上限（必然判为缺口）
+        Some(counts) if n_background > 0 => {
+            config.max_background_gap.max(counts * bg_length / n_background as f64)
+        }
+        _ => config.max_background_gap,
+    };
+    let z = (max_gap <= allowed_gap).then(|| {
         let p = poisson::sf(expected, observed).max(1e-300);
         -Normal::standard().inverse_cdf(p)
     });
@@ -243,5 +257,28 @@ mod tests {
         // 数据只到 1.5 s：区间末端的缺口同样算
         let raw = uniform(-3.0, 1.5, 1e4, 3);
         assert!(run(raw, 0.0, 3e-4).z.is_none());
+    }
+
+    #[test]
+    fn a_low_rate_background_is_not_a_gap_when_the_limit_follows_the_rate() {
+        // 200 c/s，去掉 [1.0, 1.03)：30 ms 在这个率下只有 6 个事例，是统计涨落的量级
+        let gap = |hi: f64| -> Vec<TestEvent> {
+            uniform(-3.0, 3.0, 200.0, 1)
+                .into_iter()
+                .filter(|&(t, _)| !(1.0..hi).contains(&t))
+                .map(|(seconds, group)| TestEvent { seconds, group: group as u8 })
+                .collect()
+        };
+        let adaptive = ExtendedEmissionConfig {
+            gap_expected_counts: Some(20.0),
+            ..Default::default()
+        };
+        let z = |events: &[TestEvent], config: &ExtendedEmissionConfig| {
+            extended_emission(events, 0.0, 3e-4, 1, |_| 0, config).z
+        };
+        assert!(z(&gap(1.03), &Default::default()).is_none());
+        assert!(z(&gap(1.03), &adaptive).is_some());
+        // 300 ms 的空白期望 60 个事例：真缺口
+        assert!(z(&gap(1.3), &adaptive).is_none());
     }
 }

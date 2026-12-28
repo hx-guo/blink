@@ -160,6 +160,12 @@ mod tests {
         )
     }
 
+    /// 论文的离线判选：fa ≤ 1e-5，或 fa ≤ 1 且闪电关联。改这里等于改已发表的判选。
+    #[test]
+    fn the_published_offline_selection_is_locked() {
+        assert_eq!((SELECT_FA_DIRECT, SELECT_FA_ASSOC), (1e-5, 1.0));
+    }
+
     #[test]
     fn pool_cleaning_then_paper_selection() {
         let json = format!(
