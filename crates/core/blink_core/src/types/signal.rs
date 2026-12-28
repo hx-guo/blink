@@ -1,5 +1,6 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uom::si::f64::*;
 
 use crate::{
@@ -71,6 +72,11 @@ pub struct Signal<E: Event> {
     /// 逐路探测器计数，见 `DetectorCounts`。探头多的仪器填，其余留 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detectors: Option<DetectorCounts>,
+    /// 仪器专属的逐候选形态量（名 → 值），候选生成时从搜索自己用的那条事例流
+    /// 现场算。各名字的定义写在填它的仪器 crate 里；不填的仪器留 `None`、不写进
+    /// JSON，产物逐字节不变。复核时经 `Candidate::features` 交给 `VetSource::checks`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<BTreeMap<String, f64>>,
 }
 
 impl<E: Event> Signal<E> {
@@ -91,6 +97,7 @@ impl<E: Event> Signal<E> {
             instrument: <E::Instrument as Instrument>::name().to_string(),
             acd: self.acd.clone(),
             detectors: self.detectors.clone(),
+            features: self.features.clone(),
         }
     }
 }
@@ -118,6 +125,11 @@ pub struct UnifiedSignal {
     /// 见 `DetectorCounts`；`default` 兼容旧文件。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detectors: Option<DetectorCounts>,
+    /// 仪器专属的逐候选形态量（名 → 值），候选生成时从搜索自己用的那条事例流
+    /// 现场算。各名字的定义写在填它的仪器 crate 里；不填的仪器留 `None`、不写进
+    /// JSON，产物逐字节不变。复核时经 `Candidate::features` 交给 `VetSource::checks`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<BTreeMap<String, f64>>,
 }
 
 impl UnifiedSignal {

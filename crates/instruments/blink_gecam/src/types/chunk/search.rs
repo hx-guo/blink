@@ -198,6 +198,7 @@ pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
                     candidate.start,
                     candidate.stop,
                 )),
+                features: None,
             })
         })
         .collect::<Vec<_>>();

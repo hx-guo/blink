@@ -143,6 +143,7 @@ pub fn search(chunk: &Chunk) -> Vec<Signal<Event>> {
                     candidate.start.met(),
                     candidate.stop.met(),
                 )),
+                features: None,
             })
         })
         .collect::<Vec<_>>();
