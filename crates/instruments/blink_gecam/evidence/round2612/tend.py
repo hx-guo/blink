@@ -13,7 +13,7 @@ if "jobs;" not in q: sys.exit("hep_q output incomplete, nothing done")
 mine = set(open("jobids.txt").read().split()); jobs = []; lost = []   # id, state, script, args
 for l in q.splitlines():
     w = l.split()
-    if w and w[0].split(".")[0] in mine: k = next(i for i, x in enumerate(w) if x.endswith(".sh")); jobs.append((w[0].split(".")[0], w[5], os.path.basename(w[k]), w[k+1:]))
+    if w and w[0].split(".")[0] in mine and w[5] not in ("X", "C"): k = next(i for i, x in enumerate(w) if x.endswith(".sh")); jobs.append((w[0].split(".")[0], w[5], os.path.basename(w[k]), w[k+1:]))
 lost = [l for l in q.splitlines() if R in l and l.split()[0].split(".")[0] not in mine]
 if lost: print("jobs of this line missing from jobids.txt, added:", *lost, sep="\n"); open("jobids.txt", "a").writelines(l.split()[0].split(".")[0] + "\n" for l in lost); sys.exit("run again")
 for j in [j for j in jobs if j[1] == "H"]:
@@ -30,6 +30,18 @@ for p in glob.glob("run_w1/*/*.part"):
         print("day of a dead job freed:", p, w[1])
         if not DRY: os.remove(p)
     elif w[:1] == ["FAILED"]: print("FAILED:", p, " ".join(w)[:200])
+# merged.txt first, whatever is running: worker3.sh skips the days listed in it
+if not DRY:
+    for inst in ("gecam-a", "gecam-b", "gecam-c"):
+        D = "run_w1/%s/" % inst; d = set()
+        for p in glob.glob(D + "bundle_*.tar"):
+            with tarfile.open(p) as t: N = set(t.getnames())
+            d |= {n[:8] for n in N if n.endswith("_hours.json") and all(n[:-11] + x in N for x in ("_pool.csv.gz", "_vec.jsonl.gz"))}
+        with open(D + "merged.tmp", "w") as f: f.writelines(x + "\n" for x in sorted(d))
+        os.replace(D + "merged.tmp", D + "merged.txt")
+        for x in sorted(d):
+            if os.path.exists(D + x + ".tar"): print("done twice, the bundle has it, day file removed:", D + x + ".tar"); os.remove(D + x + ".tar")
+            if os.path.exists(D + x + ".part"): print("being done again:", D + x + ".part", open(D + x + ".part").read().strip())
 # bundle: worker.sh (old) does not know merged.txt, so wait until none is left
 if not DRY and not any(j[2] == "worker.sh" for j in jobs):
     for inst in ("gecam-a", "gecam-b", "gecam-c"):
@@ -41,6 +53,7 @@ if not DRY and not any(j[2] == "worker.sh" for j in jobs):
             if os.path.exists(b): shutil.copyfile(b, b + ".tmp")
             with tarfile.open(b + ".tmp", "a") as o:
                 for d in days:
+                    if d + "/" + d + "_hours.json" in names: continue   # never mix two runs of one day
                     with tarfile.open(D + d + ".tar") as t:
                         for m in t.getmembers():
                             if not m.isfile(): continue
@@ -50,7 +63,8 @@ if not DRY and not any(j[2] == "worker.sh" for j in jobs):
             assert all(d + "/" + d + s in names for d in days for s in ("_hours.json", "_pool.csv.gz", "_vec.jsonl.gz")), inst
             os.replace(b + ".tmp", b)
         if names:
-            with open(D + "merged.tmp", "w") as f: f.writelines(sorted({n[:8] + "\n" for n in names if n.endswith("_hours.json")}))
+            with open(D + "merged.txt") as f: old = set(f)
+            with open(D + "merged.tmp", "w") as f: f.writelines(sorted(old | {n[:8] + "\n" for n in names if n.endswith("_hours.json")}))
             os.replace(D + "merged.tmp", D + "merged.txt")
         for d in days: os.remove(D + d + ".tar")
         print(inst, "bundled", len(days))
