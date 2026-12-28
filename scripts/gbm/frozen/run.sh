@@ -1,7 +1,7 @@
 #!/bin/bash
 # Frozen Fermi/GBM run: one job per month, one tar per month (file count on /scratchfs2 is limited).
 #
-#   run.sh setup      data root with links, list of searchable days
+#   run.sh setup      list of searchable days
 #   run.sh submit     submit unfinished months, at most MAXJOBS in the queue; repeat until `status` is complete
 #   run.sh status     days done per month against the list; exit 1 while anything is missing
 #   run.sh catalog    refuses to start unless status is complete; then WWLLN-free catalogue in one job
@@ -18,20 +18,18 @@ status() {
 }
 case $1 in
 setup)
-  mkdir -p "$RUN"/{root/poshist,months,logs}
-  for y in $(seq "${FIRST:0:4}" 2020); do ln -sfn "$MIRROR/$y" "$RUN/root/$y"; done
-  ln -sfn "$MIRROR/BGO" "$RUN/root/BGO"
-  for f in "$MIRROR"/poshist/*.fit "$EXTRA"/*/*/tte/glg_poshist_all_*.fit "$EXTRA"/poshist/glg_poshist_all_*.fit; do
-    [ -e "$f" ] && ln -sfn "$f" "$RUN/root/poshist/"; done
-  FERMI_GBM_DIR=$RUN/root bash "$here/../../cluster/gbm_days.sh" "$RUN/days.txt" "$FIRST" "$LAST" ;;
+  mkdir -p "$RUN"/{months,logs}
+  L=$(mktemp -d); trap 'rm -rf "$L"' EXIT; make_root "$L"
+  FERMI_GBM_DIR=$L bash "$here/../../cluster/gbm_days.sh" "$RUN/days.txt" "$FIRST" "$LAST" ;;
 submit)
-  queued=$(hep_q -u "$USER" | grep 'month.sh' )
-  room=$((MAXJOBS - $(echo "$queued" | grep -c 'month.sh')))
+  queued=$(hep_q -u "$USER" | grep 'gbm_month.sh' )
+  hep_q -u "$USER" | grep -q 'jobs;' || { echo "hep_q gave no answer, nothing submitted"; exit 1; }
+  room=$((MAXJOBS - $(echo "$queued" | grep -c 'gbm_month.sh')))
   cut -c1-7 "$RUN/days.txt" | sort | uniq -c | while read -r n m; do
     [ "$room" -le 0 ] && break
     [ "$(count_done "$m")" -eq "$n" ] && continue
-    echo "$queued" | grep -q "month.sh $m" && continue
-    hep_sub -g hxmt -mem "$MEM" -o /dev/null -e /dev/null "$here/month.sh" -argu "$m" | tail -1
+    echo "$queued" | grep -q "gbm_month.sh $m" && continue
+    hep_sub -g hxmt -mem "$MEM" -o /dev/null -e /dev/null "$here/gbm_month.sh" -argu "$m" | tail -1
     room=$((room-1))
   done ;;
 status) status ;;

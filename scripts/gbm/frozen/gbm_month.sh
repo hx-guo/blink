@@ -2,8 +2,8 @@
 # Search and vet the days of one month ($1 = YYYY-MM) on the node's disk; result: months/$1.tar.
 # A day counts as done (marker YYYYMMDD_done) when both commands succeeded and wrote their files.
 export CONFIG=${CONFIG:-/scratchfs2/gecam/guohx/round2612/gbm/scripts_frozen/gbm/frozen/config.sh}; . "$CONFIG"
-export FERMI_GBM_DIR=$RUN/root
 L=${_CONDOR_SCRATCH_DIR:-/tmp}/gbm.$$; mkdir -p "$L" && cd "$L" || exit 1
+make_root "$L/root" "$1"; export FERMI_GBM_DIR=$L/root
 [ -f "$RUN/months/$1.tar" ] && tar xf "$RUN/months/$1.tar"
 save() { tar cf "$RUN/months/.$1.tar.$$" data && mv "$RUN/months/.$1.tar.$$" "$RUN/months/$1.tar"; }
 i=0

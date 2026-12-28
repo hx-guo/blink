@@ -13,3 +13,13 @@ export GBM_BGO_ONLY=1            # 1: the two BGOs only; 0: NaI too where it exi
 export GBM_OVERFLOW_PAIR_VETO=0  # 1: drop candidates that follow a simultaneous b0/b1 overflow
 VET_MAX_FA=1e-5                  # candidates that `blink vet` reviews; not below the catalogue threshold
 MEM=2000                         # MB: peak 0.75 GB for BGO only; set 8000 with NaI
+
+# Data root made of links, on local disk: one poshist link per day would cost ~3000 files on /scratchfs2.
+make_root() { # $1 = directory, $2 = YYYY-MM or empty for all
+  local y f k=${2#20}; k=${k/-/}
+  mkdir -p "$1/poshist"
+  for y in $(seq "${FIRST:0:4}" "${LAST:0:4}"); do [ -d "$MIRROR/$y" ] && ln -sfn "$MIRROR/$y" "$1/$y"; done
+  ln -sfn "$MIRROR/BGO" "$1/BGO"
+  for f in "$MIRROR"/poshist/glg_poshist_all_"$k"*.fit "$EXTRA"/*/*/tte/glg_poshist_all_"$k"*.fit "$EXTRA"/poshist/glg_poshist_all_"$k"*.fit; do
+    [ -e "$f" ] && ln -sfn "$f" "$1/poshist/"; done
+}
