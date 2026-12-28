@@ -21,6 +21,7 @@ pub enum TrainThreshold {
 pub enum SelectionStatus {
     /// 起步值，还没有按这台仪器定标
     Provisional,
+    /// 已发表：常数、目录列、manifest 字段都不再改，`--selection` 等开关也不接受
     Frozen,
 }
 

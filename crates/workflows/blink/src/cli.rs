@@ -180,7 +180,8 @@ pub enum TopCommands {
         #[arg(long, default_value = "data")]
         data: PathBuf,
         /// Selection constants (pipeline mode): JSON object with the fields to change from the
-        /// instrument's built-in values, e.g. {"max_false_positive_per_year": 1e-3}
+        /// instrument's built-in values, e.g. {"max_false_positive_per_year": 1e-3}.
+        /// Refused for an instrument whose selection is published (HXMT/HE)
         #[arg(long)]
         selection: Option<PathBuf>,
         /// Fixed train threshold (pipeline mode): candidates with more neighbors within

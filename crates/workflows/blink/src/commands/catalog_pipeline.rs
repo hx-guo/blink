@@ -27,7 +27,7 @@
 //! 逐步计数同时打印到 stderr，无静默过滤。
 
 use crate::commands::vet::Vet;
-use blink_algorithms::selection::{SelectionConfig, TrainThreshold};
+use blink_algorithms::selection::{SelectionConfig, SelectionStatus, TrainThreshold};
 use blink_algorithms::train::{
     TRAIN_HALF_WINDOW_US, median_u32, neighbor_counts_us, train_threshold,
 };
@@ -147,8 +147,11 @@ fn group_share(vet: &&Vet) -> Option<String> {
     (vet.grb.group_excess.len() > 1).then(|| format!("{:.3}", vet.grb.max_group_share))
 }
 
+/// manifest 里 GRB 判据的说明；HXMT 的分组是机箱
+const GRB_RULE: &str = "Z > 5 in [-0.1, +0.3) s outside the candidate, largest box share < 0.6";
+
 /// 判选常数：仪器自带的值，叠加 `--selection` 文件里给出的字段，再叠加两个列车阈开关。
-/// 拼错的字段名与还没实现的预留字段都报错，不悄悄忽略。
+/// 拼错的字段名与还没实现的预留字段都报错，不悄悄忽略。判选已冻结（已发表）的仪器不接受任何改动。
 pub fn selection_config<I: VetSource>(
     overrides: Option<&Path>,
     train_threshold: Option<u32>,
@@ -169,6 +172,12 @@ pub fn selection_config<I: VetSource>(
         config.train_threshold = TrainThreshold::FromPool;
     }
     config.validate().unwrap_or_else(|e| panic!("selection: {e}"));
+    let builtin = I::selection();
+    assert!(
+        builtin.status != SelectionStatus::Frozen || config == builtin,
+        "selection: the selection of {} is published and frozen",
+        I::name()
+    );
     config
 }
 
@@ -454,22 +463,13 @@ pub fn cmd_catalog_pipeline<I: VetSource>(
             "days_with_exposure": days_with_exposure,
         },
         "selection": {
-            "status": config.status,
             "max_false_positive_per_year": select_fa,
             "train_half_window_s": TRAIN_HALF_WINDOW_US / 1_000_000,
             "train_threshold": threshold,
             "train_threshold_fixed": threshold_fixed,
-            "pool_median_neighbors": if n_pool > 0 { median_u32(&neighbors) } else { 0 },
             "missing_data_settle_days": settle_days,
-            "grb_rule": "Z > 5 in [-0.1, +0.3) s outside the candidate; with several detector groups \
-                         (HXMT/HE: boxes), largest group share < 0.6",
-            "grb_veto": config.grb_veto,
+            "grb_rule": GRB_RULE,
             "grb_same_burst_s": config.grb_same_burst_s,
-            "vetoes": config.vetoes,
-            // 预留：标定虚警率与逐候选纯度的门槛（docs/multi-instrument-plan.md 第 1 节）
-            "calibration": config.calibration,
-            "max_far": config.max_far,
-            "min_p_tgf": config.min_p_tgf,
         },
         "counts": {
             "pool": n_pool,
@@ -477,8 +477,6 @@ pub fn cmd_catalog_pipeline<I: VetSource>(
             "train_removed": n_train,
             "grb_removed": n_grb,
             "grb_same_burst_removed": n_same_burst,
-            "vetoed": vetoed,
-            "check_flagged": check_flagged,
             "catalog": kept.len(),
             "final": n_final,
             "provisional": kept.len() - n_final,
@@ -486,6 +484,25 @@ pub fn cmd_catalog_pipeline<I: VetSource>(
             "electron_beams": n_beams,
         },
     });
+    // 已发表的仪器：manifest 的字段也与发表时相同，不加不改
+    if config.status != SelectionStatus::Frozen {
+        let selection = &mut manifest["selection"];
+        selection["status"] = serde_json::json!(config.status);
+        selection["pool_median_neighbors"] =
+            serde_json::json!(if n_pool > 0 { median_u32(&neighbors) } else { 0 });
+        selection["grb_rule"] = serde_json::json!(if I::N_GROUPS > 1 {
+            GRB_RULE.replace("box", "group")
+        } else {
+            GRB_RULE.split(", largest").next().unwrap_or(GRB_RULE).to_string()
+        });
+        selection["grb_veto"] = serde_json::json!(config.grb_veto);
+        selection["vetoes"] = serde_json::json!(config.vetoes);
+        selection["calibration"] = serde_json::json!(config.calibration);
+        selection["max_far"] = serde_json::json!(config.max_far);
+        selection["min_p_tgf"] = serde_json::json!(config.min_p_tgf);
+        manifest["counts"]["vetoed"] = serde_json::json!(vetoed);
+        manifest["counts"]["check_flagged"] = serde_json::json!(check_flagged);
+    }
     if has_beam_test {
         manifest["selection"]["electron_beam_p"] = serde_json::json!(BEAM_P_THRESHOLD);
         manifest["selection"]["electron_beam_top_share_reference"] = serde_json::json!(TOP_SHARE_REFERENCE);
@@ -669,14 +686,15 @@ mod tests {
             let manifest: serde_json::Value = serde_json::from_str(&read("manifest.json")).unwrap();
             (read("catalog.csv"), read("rejected.csv"), manifest)
         };
-        // 只记不剔
-        let (csv, _, manifest) = run(&HxmtHe::selection(), 7, "off");
+        // 只记不剔（HXMT 自己没有这类判据，这里只借它的数据格式）
+        let open = || SelectionConfig { status: SelectionStatus::Provisional, ..HxmtHe::selection() };
+        let (csv, _, manifest) = run(&open(), 7, "off");
         assert_eq!(csv.lines().count(), 4);
         assert!(csv.lines().next().unwrap().ends_with(",n_acd_bg,check_pair,check_pair_flag"));
         assert_eq!(manifest["counts"]["check_flagged"]["pair"], 1);
         assert_eq!(manifest["counts"]["vetoed"], serde_json::json!({}));
         // 列为否决：剔一个；数据不足的在宽限期内等，过了就入选
-        let config = SelectionConfig { vetoes: vec!["pair".into()], ..HxmtHe::selection() };
+        let config = SelectionConfig { vetoes: vec!["pair".into()], ..open() };
         let (csv, rejected, manifest) = run(&config, 7, "on");
         assert_eq!(csv.lines().count(), 3);
         assert!(!csv.contains("provisional"));
@@ -684,32 +702,92 @@ mod tests {
         assert_eq!(manifest["counts"]["vetoed"]["pair"], 1);
         assert!(run(&config, 100_000, "wait").0.contains(",provisional,veto_undecided,"));
         // vet 里根本没有这一项：不当作没判中
-        let config = SelectionConfig { vetoes: vec!["other".into()], ..HxmtHe::selection() };
+        let config = SelectionConfig { vetoes: vec!["other".into()], ..open() };
         assert_eq!(run(&config, 7, "absent").0.matches(",provisional,veto_not_computed,").count(), 3);
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn the_hxmt_constants_are_the_published_ones() {
-        let c = selection_config::<HxmtHe>(None, None, false);
-        assert_eq!(c.max_false_positive_per_year, 1e-5);
-        assert_eq!(c.train_threshold, TrainThreshold::Fixed(34));
-        assert!(c.grb_veto && c.vetoes.is_empty());
-        assert_eq!(c.grb_same_burst_s, 1.0);
-        assert_eq!(selection_config::<HxmtHe>(None, None, true).train_threshold, TrainThreshold::FromPool);
+    fn the_published_selection_of_hxmt_is_locked() {
+        use blink_algorithms::extended_emission::ExtendedEmissionConfig;
+        // 论文与已公开目录的值。改这里等于改已发表的判选。
+        let published = SelectionConfig {
+            status: SelectionStatus::Frozen,
+            max_false_positive_per_year: 1e-5,
+            train_threshold: TrainThreshold::Fixed(34),
+            grb_veto: true,
+            grb_same_burst_s: 1.0,
+            vetoes: vec![],
+            calibration: None,
+            max_far: None,
+            min_p_tgf: None,
+        };
+        assert_eq!(selection_config::<HxmtHe>(None, None, false), published);
+        let grb: ExtendedEmissionConfig = HxmtHe::extended_emission_config();
+        assert_eq!((grb.z_threshold, grb.max_group_share), (5.0, 0.6));
+        assert_eq!((grb.test, grb.background), ((-0.1, 0.3), [(-2.0, -0.5), (0.5, 2.0)]));
+        assert_eq!((grb.exclude_pad, grb.max_background_gap), (0.001, 0.01));
+        assert_eq!(grb.gap_expected_counts, None);
+        assert_eq!(HxmtHe::N_GROUPS, 3);
+        // 写出原值可以，任何改动都拒绝
+        assert_eq!(selection_config::<HxmtHe>(None, Some(34), false), published);
+        assert!(std::panic::catch_unwind(|| selection_config::<HxmtHe>(None, Some(35), false)).is_err());
+        assert!(std::panic::catch_unwind(|| selection_config::<HxmtHe>(None, None, true)).is_err());
+        let path = std::env::temp_dir().join(format!("blink_selection_hxmt_{}.json", std::process::id()));
+        for change in [
+            r#"{"max_false_positive_per_year": 1e-3}"#,
+            r#"{"grb_veto": false}"#,
+            r#"{"vetoes": ["pair"]}"#,
+            r#"{"status": "provisional"}"#,
+            r#"{"min_p_tgf": 0.9}"#,
+        ] {
+            fs::write(&path, change).unwrap();
+            assert!(
+                std::panic::catch_unwind(|| selection_config::<HxmtHe>(Some(&path), None, false)).is_err(),
+                "{change} accepted"
+            );
+        }
+        fs::remove_file(&path).unwrap();
+    }
+
+    /// 已公开目录的列与 manifest 字段：不加、不减、不改名
+    #[test]
+    fn the_published_format_of_hxmt_is_locked() {
+        let dir = std::env::temp_dir().join(format!("blink_catalog_format_{}", std::process::id()));
+        let month = dir.join("data/Insight-HXMT_HE/2024/10");
+        fs::create_dir_all(&month).unwrap();
+        let start = "2024-10-09T02:00:00.000000000Z";
+        fs::write(month.join("20241009_signals.json"), format!("[{}]", signal(start, 1e-9))).unwrap();
+        fs::write(month.join("20241009_hours.json"), hours("2024-10-09", 24)).unwrap();
+        fs::write(month.join("20241009_vet.json"), format!("[{}]", vet(start, Some(0.1), false))).unwrap();
+        let out = dir.join("cat");
+        cmd_catalog_pipeline::<HxmtHe>(&dir.join("data"), &out, &HxmtHe::selection(), 7);
+        let csv = fs::read_to_string(out.join("catalog.csv")).unwrap();
+        assert_eq!(csv.lines().next().unwrap(), "cand_id,instrument,status,pending,start,stop,peak,duration_us,count,false_positive_per_year,longitude,latitude,altitude_km,solar_time,neighbors_10min,grb_z,grb_max_box_share,electron_beam,beam_p,det_share_max,n,n_acd,n_acd_multi,n_bg,n_acd_bg");
+        let manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join("manifest.json")).unwrap()).unwrap();
+        let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>().join(" ");
+        assert_eq!(keys(&manifest["selection"]), "electron_beam_p electron_beam_top_share_reference grb_rule grb_same_burst_s max_false_positive_per_year missing_data_settle_days train_half_window_s train_threshold train_threshold_fixed");
+        assert_eq!(keys(&manifest["counts"]), "catalog electron_beams final grb_removed grb_same_burst_removed pending pool provisional significant train_removed");
+        assert_eq!(
+            manifest["selection"]["grb_rule"],
+            "Z > 5 in [-0.1, +0.3) s outside the candidate, largest box share < 0.6"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_selection_file_changes_only_the_fields_it_names() {
+        use blink_svom_grm::types::SvomGrm;
         let path = std::env::temp_dir().join(format!("blink_selection_{}.json", std::process::id()));
         fs::write(&path, r#"{"max_false_positive_per_year": 1e-3, "train_threshold": {"fixed": 128}}"#).unwrap();
-        let c = selection_config::<HxmtHe>(Some(&path), None, false);
+        let c = selection_config::<SvomGrm>(Some(&path), None, false);
         assert_eq!(c.max_false_positive_per_year, 1e-3);
         assert_eq!(c.train_threshold, TrainThreshold::Fixed(128));
         assert!(c.grb_veto);
         // 拼错的字段名要报错
         fs::write(&path, r#"{"max_fa": 1e-3}"#).unwrap();
-        assert!(std::panic::catch_unwind(|| selection_config::<HxmtHe>(Some(&path), None, false)).is_err());
+        assert!(std::panic::catch_unwind(|| selection_config::<SvomGrm>(Some(&path), None, false)).is_err());
         fs::remove_file(&path).unwrap();
     }
 

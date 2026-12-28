@@ -49,7 +49,11 @@ echo "== $STAMP  $SLUG  $FROM .. $TO"
 # S1 search (writes signals, hours and exposure), S5 exposure for days searched before, S2 vet
 "$BLINK" search "$FROM" "$TO" --instrument "$INSTRUMENT"
 "$BLINK" exposure "$FROM" "$TO" --instrument "$INSTRUMENT"
-"$BLINK" vet "$FROM" "$TO" --instrument "$INSTRUMENT"
+VET_MAX_FA=""
+if [[ -n "${SELECTION:-}" ]]; then # a wider selection needs its candidates vetted
+  VET_MAX_FA=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("max_false_positive_per_year", ""))' "$SELECTION")
+fi
+"$BLINK" vet "$FROM" "$TO" --instrument "$INSTRUMENT" ${VET_MAX_FA:+--max-fa "$VET_MAX_FA"}
 
 # S3-S4 catalog of all days
 CATALOG="$RUN_DIR/catalogs/$SLUG/$STAMP"
