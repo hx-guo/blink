@@ -16,6 +16,9 @@ for inst, name in (('HXMT', 'hxmt'), ('SVOM', 'svom')):
     c, d = load(pools, name)
     C = calibrate(c, d)
     t, dur = d['t'], d['dur']
+    if name == 'svom':
+        r = np.load(f'{pools}/svom_v10.npz')
+        t, dur = r['t'], r['dur']
     if name == 'hxmt':
         e = np.load(f'{pools}/hxmt_rt.npz')
         t, dur = np.r_[t, e['t']], np.r_[dur, e['dur']]
@@ -24,9 +27,12 @@ for inst, name in (('HXMT', 'hxmt'), ('SVOM', 'svom')):
     ts = np.array([unix(r['start']) for r in q])
     i = np.clip(np.searchsorted(t, ts), 1, len(t) - 1)
     i -= (ts - t[i - 1]) < (t[i] - ts)
-    ok = np.abs(t[i] - ts) < 2e-6
+    ok = np.abs(t[i] - ts) < 2e-3          # SVOM: sampled from v9a; reprocessed days have slightly other starts
+    if name == 'svom':                     # fa of v10; bursts out
+        fa0, veto = np.load(f'{pools}/svom_v10.npz')['fa'][i], np.load(f'{pools}/svom_v10.npz')['veto'][i]
+        ok &= ~veto
     g = lambda k: np.array([float(r[k] or 0) for r in q])
-    fa = g('fa')
+    fa = fa0 if name == 'svom' else g('fa')
     p = C.p(fa, dur[i], g('lat'))
     x, ch = g('glm_group'), g('glm_group_p')
     key = [(r['era'], r['bin']) for r in q]

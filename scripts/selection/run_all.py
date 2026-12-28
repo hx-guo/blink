@@ -14,7 +14,8 @@ CFG = {
     'hxmt': dict(pool='hxmt_v9', fa_max=20., dur=[60 * U, 150 * U, 400 * U], lat=LAT, live=6.27, sig=(1e-12, 1e-6), bg=(5, 20)),
     'gbm': dict(pool='gbm2016_pv', fa_max=20., dur=[150 * U, 400 * U], lat=LAT[:1], live=3.09, sig=(0, 1e-8), bg=(5, 20)),
     'gbm_nopair': dict(pool='gbm2016', fa_max=20., dur=[150 * U, 400 * U], lat=LAT[:1], live=3.09, sig=(0, 1e-8), bg=(5, 20)),
-    'svom': dict(pool='svom_v9a', fa_max=700., dur=[150 * U, 400 * U], lat=LAT, live=1.697, sig=(0, 1e-6), bg=(100, 700)),
+    'svom': dict(pool='svom_v10', fa_max=700., dur=[150 * U, 400 * U], lat=LAT, live=1.9395, sig=(0, 1e-6), bg=(100, 700)),
+    'svom_v9a': dict(pool='svom_v9a', fa_max=700., dur=[150 * U, 400 * U], lat=LAT, live=1.697, sig=(0, 1e-6), bg=(100, 700)),
     # Not a valid calibration (see selection.md): the result moves with fa_max; these settings were chosen by
     # their agreement with lightning. fa = fa_m; lightning only for fa_m <= 1e-3, background template from the candidates the chain rejects
     'gecam_b': dict(pool='gecam_b', fa_max=10., dur=[400 * U], lat=[], live=1.481, sig=(0, 1e-8), bg=None),

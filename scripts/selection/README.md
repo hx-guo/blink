@@ -11,3 +11,5 @@ Method and results: docs/status-2612/selection.md (main checkout).
 `.fa_gate(P0)`, `.background(P0)`. Needs numpy and matplotlib. `fa` must come from P(X >= k).
 
 `glm_check.py POOL_DIR GLM_ASSOC_CSV` compares `p_tgf` with GOES GLM lightning (table from the lightning line), night and day apart.
+
+`svom_check.py POOL_DIR DAYS_CSV`: burst rule on the admitted SVOM candidates, months, March 2025.
