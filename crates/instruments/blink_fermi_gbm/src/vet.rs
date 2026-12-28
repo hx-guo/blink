@@ -19,6 +19,15 @@ const PAIR_TOLERANCE: f64 = 3e-6;
 /// 放到 1 ms 选出的集合不变，取 1 ms 只为留余量；偶然期望按 0.3/s 算是每候选 3e-4。
 const PAIR_LOOKBACK: f64 = 1e-3;
 
+/// `SelectionConfig::vetoes` 与 vet JSON 里的键
+pub const DATA_GAP: &str = "data_gap";
+/// 数据缺口：候选起点前后这么多秒内，BGO 相邻两个事例的最大间隔达到 `GAP_MIN` 秒。
+///
+/// 两块 BGO 合计每秒两千到五千个事例，20 ms 没有一个事例的随机概率不到 e⁻⁴⁰，只能是
+/// 数据缺了一段而 GTI 没有标出。缺口使本底均值偏低，八九个计数也会显得显著。
+const GAP_HALF: f64 = 0.5;
+const GAP_MIN: f64 = 0.020;
+
 /// 两个 BGO 的溢出对，每对给两个事例。一次高能宇宙线簇射同时穿过两块 BGO，各留一个
 /// 溢出道事例，随后几百微秒内两路都冒出一串软计数。`b0`、`b1` 是各自溢出道的时刻，升序。
 fn overflow_pairs(b0: &[f64], b1: &[f64]) -> Vec<ParticleHit> {
@@ -55,6 +64,21 @@ fn overflow_pair_check(stream: &VetStream<Event>, candidate: &Candidate) -> Chec
         .filter(|p| Some(p.unit) == b0 && p.met >= lo && p.met <= hi)
         .count();
     Check { value: Some(n as f64), flagged: Some(n > 0) }
+}
+
+/// 候选前后 `GAP_HALF` 内的最大事例间隔（ms），达到 `GAP_MIN` 判中。只看两侧都有事例的
+/// 间隔：数据到头（SAA、文件末尾）不算缺口。
+fn data_gap_check(stream: &VetStream<Event>, candidate: &Candidate) -> Check {
+    let (lo, hi) = (candidate.start - GAP_HALF, candidate.stop + GAP_HALF);
+    let times: Vec<f64> = stream
+        .events
+        .iter()
+        .filter(|e| e.detector != Detector::Nai)
+        .map(|e| e.time.met())
+        .filter(|t| *t >= lo && *t <= hi)
+        .collect();
+    let gap = times.windows(2).map(|w| w[1] - w[0]).reduce(f64::max);
+    Check { value: gap.map(|g| g * 1e3), flagged: gap.map(|g| g >= GAP_MIN) }
 }
 
 /// GBM 不分组：12 个 NaI 与 2 个 BGO 朝向各不相同，GRB 的超出本来就不均匀，
@@ -99,9 +123,12 @@ impl VetSource for FermiGbm {
         hits.retain(|p| p.met >= start && p.met <= stop);
         hits
     }
-    /// 溢出对。默认不启用：`SelectionConfig::vetoes` 里没有它，只记值
+    /// 溢出对与数据缺口。默认都不启用：`SelectionConfig::vetoes` 里没有它们，只记值
     fn checks(stream: &VetStream<Event>, candidate: &Candidate) -> Vec<(&'static str, Check)> {
-        vec![(OVERFLOW_PAIR, overflow_pair_check(stream, candidate))]
+        vec![
+            (OVERFLOW_PAIR, overflow_pair_check(stream, candidate)),
+            (DATA_GAP, data_gap_check(stream, candidate)),
+        ]
     }
     fn selection() -> SelectionConfig {
         SelectionConfig::provisional()
@@ -171,7 +198,30 @@ mod tests {
     }
 
     #[test]
-    fn the_veto_is_off_by_default() {
+    fn a_gap_needs_events_on_both_sides() {
+        let gap = |times: &[f64]| {
+            let mut s = stream(&[], &[], &[]);
+            s.events = times
+                .iter()
+                .map(|dt| Event {
+                    time: MissionElapsedTime::new(T + dt),
+                    channel: 40,
+                    detector: Detector::Bgo0,
+                    unit: 12,
+                    group: 0,
+                })
+                .collect();
+            let candidate =
+                Candidate { start: T, stop: T + 3e-4, peak: T, position: None, features: Default::default() };
+            data_gap_check(&s, &candidate).flagged
+        };
+        assert_eq!(gap(&[-0.1, -0.09, 0.0]), Some(true));
+        assert_eq!(gap(&[-0.015, 0.0, 0.015]), Some(false), "数据到头不算缺口");
+        assert_eq!(gap(&[-0.7, -0.6, 0.0]), None, "范围外的不看");
+    }
+
+    #[test]
+    fn the_vetoes_are_off_by_default() {
         assert!(FermiGbm::selection().vetoes.is_empty());
     }
 }

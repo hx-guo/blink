@@ -10,8 +10,8 @@ MAXJOBS=15                                           # jobs in the queue at once
 
 # Options that change what is found; the user decides (docs/status-2612/gbm.md).
 export GBM_BGO_ONLY=1            # 1: the two BGOs only; 0: NaI too where it exists (2017-09 on)
-# The overflow-pair check is always recorded by `blink vet`; VETOES decides whether `catalog` applies it.
-VETOES='[]'                      # '["overflow_pair"]' to reject candidates after a simultaneous b0/b1 overflow
+# The checks overflow_pair and data_gap are always recorded by `blink vet`; VETOES decides whether `catalog` applies it.
+VETOES='[]'                      # '["overflow_pair","data_gap"]' to reject showers and unlisted telemetry gaps
 MAX_FA=1e-5                      # catalogue threshold
 VET_MAX_FA=1e-5                  # candidates that `blink vet` reviews; not below the catalogue threshold
 MEM=2000                         # MB: peak 0.75 GB for BGO only; set 12000 with NaI
