@@ -88,29 +88,20 @@ impl<S: Satellite> blink_core::traits::Chunk for Chunk<S> {
         }
     }
 
-    /// 曝光与搜索同一口径：各过境的活时间段（GTI 去掉读出空白），位置取自位姿，没有位置解时
+    /// 曝光与搜索同一口径：各过境的活时间段（GTI 去掉读出空白与标定
+    /// 脉冲时段，扣掉的秒数见诊断量 `pulser_seconds_removed`），位置取自位姿，没有位置解时
     /// 取拟合轨道表。
     fn exposure_samples(&self, step: f64) -> Option<Vec<ExposureSample>> {
         let positions = position_trajectory::<S>(&self.posatt);
         let fitted = crate::io::orbit_fit::trajectory::<S>(&self.orbit_fit);
-        let mut samples = Vec::new();
-        for &[a, b] in &self.gti {
-            let mut t = a;
-            while t < b {
-                let seconds = (b - t).min(step);
-                let met = t + seconds / 2.0;
-                let at = MissionElapsedTime::new(met);
-                let position = interpolate_sampled(&positions, at)
-                    .or_else(|| interpolate_sampled(&fitted, at));
-                samples.push(ExposureSample {
-                    met,
-                    seconds,
-                    position,
-                });
-                t += step;
-            }
-        }
-        Some(samples)
+        Some(ExposureSample::along(self.gti.iter().copied(), step, |met| {
+            let at = MissionElapsedTime::new(met);
+            interpolate_sampled(&positions, at).or_else(|| interpolate_sampled(&fitted, at))
+        }))
+    }
+
+    fn search_events(&self) -> Option<Vec<Event<S>>> {
+        Some(search::search_stream(self).events)
     }
 
     fn diagnostics(&self) -> Vec<(&'static str, f64)> {

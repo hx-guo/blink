@@ -356,13 +356,17 @@ fn remove_coincidences<S: Satellite>(events: &mut Vec<Event<S>>) -> usize {
     removed
 }
 
-pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
-    let gti: Vec<[MissionElapsedTime<Grid<S>>; 2]> = chunk
-        .gti
-        .iter()
-        .map(|g| [MissionElapsedTime::new(g[0]), MissionElapsedTime::new(g[1])])
-        .collect();
-    let inside = |t: f64| gti.iter().any(|g| t >= g[0].met() && t <= g[1].met());
+/// 搜索实际用到的事例，与删掉的各类计数。
+pub(super) struct SearchStream<S: Satellite> {
+    pub events: Vec<Event<S>>,
+    pub outside_gti: usize,
+    pub particle: usize,
+    pub pulser: usize,
+}
+
+/// 准入、GTI、去粒子与脉冲之后的事例流，按时间排好。搜索与复核（`search_events`）共用。
+pub(super) fn search_stream<S: Satellite>(chunk: &Chunk<S>) -> SearchStream<S> {
+    let inside = |t: f64| chunk.gti.iter().any(|g| t >= g[0] && t <= g[1]);
 
     // 四路探测器、若干次过境拼在一起再排序。事例准入见 `Event::keep`；实测事例
     // 都落在各自文件的 GTI 内，这里再按 GTI 过滤一次是为了和曝光核算同一口径，
@@ -393,6 +397,27 @@ pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
     } else {
         (remove_particle_clusters(&mut events), 0)
     };
+
+    SearchStream {
+        events,
+        outside_gti: n_outside,
+        particle: n_particle,
+        pulser: n_pulser,
+    }
+}
+
+pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
+    let gti: Vec<[MissionElapsedTime<Grid<S>>; 2]> = chunk
+        .gti
+        .iter()
+        .map(|g| [MissionElapsedTime::new(g[0]), MissionElapsedTime::new(g[1])])
+        .collect();
+    let SearchStream {
+        events,
+        outside_gti: n_outside,
+        particle: n_particle,
+        pulser: n_pulser,
+    } = search_stream(chunk);
 
     let results = search_new(
         &events,
