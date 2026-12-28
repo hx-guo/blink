@@ -44,6 +44,29 @@ pub struct Chunk<S: Satellite> {
     pub(super) merged_gain_duplicates: AtomicUsize,
 }
 
+/// 相邻小时文件的交接点在整点之前多少秒。小时文件的 GTI 从整点前 100 s 起、到整点后
+/// 3599 s 止（三颗星抽查 103 个小时，无一例外），最后一秒只在下一小时的文件里。复核
+/// 按整点截断会让每个整点都缺 1 s，两侧的候选都判不了 GRB；按这个点截则首尾相接。
+const HOUR_HANDOVER_SECONDS: f64 = 1.0;
+
+impl<S: Satellite> Chunk<S> {
+    /// 复核时本文件负责的时间范围 `[start, stop)`（MET 秒）。
+    fn unit_range(&self) -> (f64, f64) {
+        (
+            self.span[0].met() - HOUR_HANDOVER_SECONDS,
+            self.span[1].met() - HOUR_HANDOVER_SECONDS,
+        )
+    }
+
+    /// 本单元内的 CPD 事例 `(时刻, 路, 道址)`；没有 CPD 数据时为空。
+    pub fn cpd_events(&self) -> impl Iterator<Item = (f64, u8, i16)> + '_ {
+        let (start, stop) = self.unit_range();
+        self.cpd_file
+            .iter()
+            .flat_map(move |file| file.events_from(start, stop))
+    }
+}
+
 impl<S: Satellite> blink_core::traits::Chunk for Chunk<S> {
     type Event = Event<S>;
 
@@ -127,6 +150,18 @@ impl<S: Satellite> blink_core::traits::Chunk for Chunk<S> {
             }
         }
         diagnostics
+    }
+
+    /// 搜索所用的光子流，截到本单元（见 [`HOUR_HANDOVER_SECONDS`]）。簇流搜索
+    /// （`GECAM_CLUSTER_SEARCH`）开着时给的仍是并簇前的光子。
+    fn search_events(&self) -> Option<Vec<Self::Event>> {
+        let mut events = self.search_stream().events;
+        let (start, stop) = self.unit_range();
+        let at = |t: f64| events.partition_point(|event| event.time.met() < t);
+        let (lower, upper) = (at(start), at(stop));
+        events.truncate(upper);
+        events.drain(..lower);
+        Some(events)
     }
 
     fn exposure_samples(&self, step_seconds: f64) -> Option<Vec<ExposureSample>> {

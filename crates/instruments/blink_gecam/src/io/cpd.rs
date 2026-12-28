@@ -47,6 +47,8 @@ pub struct CpdFile<S: Satellite> {
     time: Vec<f64>,
     /// 与 `time` 平行的探头号，用来区分「一路响」和「多路同时响」。
     unit: Vec<u8>,
+    /// 与 `time` 平行的道址（`PI`），只供展示。
+    channel: Vec<i16>,
     /// 有数据的路数（空壳那几路不算）。
     detector_count: usize,
     /// 零行零列的空壳路数（部分空壳时 > 0）。
@@ -62,7 +64,7 @@ impl<S: Satellite> CpdFile<S> {
     pub fn from_fits_file(path: &str) -> Result<Option<Self>, Error> {
         let fptr = fitsio_pure::compat::fitsfile::FitsFile::open(path)?;
 
-        let mut rows: Vec<(f64, u8)> = Vec::new();
+        let mut rows: Vec<(f64, u8, i16)> = Vec::new();
         let mut detector_count = 0usize;
         let mut stub_tables = 0usize;
         for id in 1..=MAX_DETECTORS {
@@ -75,12 +77,14 @@ impl<S: Satellite> CpdFile<S> {
                 continue;
             }
             let time = hdu.read_col::<f64>(&fptr, "TIME")?;
+            let channel = hdu.read_col::<i16>(&fptr, "PI")?;
             let evt_type = hdu.read_col::<u8>(&fptr, "EVT_TYPE")?;
             rows.extend(
                 time.into_iter()
+                    .zip(channel)
                     .zip(evt_type)
                     .filter(|(_, evt_type)| *evt_type == NORMAL_EVT_TYPE)
-                    .map(|(time, _)| (time, id)),
+                    .map(|((time, channel), _)| (time, id, channel)),
             );
         }
         if detector_count == 0 {
@@ -96,11 +100,14 @@ impl<S: Satellite> CpdFile<S> {
         // 空了几路记进 `stub_tables`，不静默。
 
         rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        let (time, unit) = rows.into_iter().unzip();
+        let time = rows.iter().map(|row| row.0).collect();
+        let unit = rows.iter().map(|row| row.1).collect();
+        let channel = rows.iter().map(|row| row.2).collect();
 
         Ok(Some(Self {
             time,
             unit,
+            channel,
             detector_count: detector_count - stub_tables,
             stub_tables,
             _satellite: PhantomData,
@@ -125,6 +132,13 @@ impl<S: Satellite> CpdFile<S> {
     /// `[start, stop]` 内的 CPD 事例时刻（升序）。
     pub fn times_within(&self, start: f64, stop: f64) -> &[f64] {
         &self.time[self.range(start, stop)]
+    }
+
+    /// `[start, stop)` 内的事例 `(时刻, 路, 道址)`，升序。
+    pub fn events_from(&self, start: f64, stop: f64) -> impl Iterator<Item = (f64, u8, i16)> + '_ {
+        let lower = self.time.partition_point(|t| *t < start);
+        let upper = self.time.partition_point(|t| *t < stop);
+        (lower..upper).map(|i| (self.time[i], self.unit[i], self.channel[i]))
     }
 
     /// `[start, stop]` 内的 CPD 事例数。
@@ -162,9 +176,11 @@ mod tests {
     fn cpd(rows: &[(f64, u8)]) -> CpdFile<SatB> {
         let mut rows = rows.to_vec();
         rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        let channel = vec![0; rows.len()];
         let (time, unit) = rows.into_iter().unzip();
         CpdFile {
             time,
+            channel,
             unit,
             detector_count: 8,
             stub_tables: 0,

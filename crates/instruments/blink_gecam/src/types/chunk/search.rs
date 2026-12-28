@@ -58,9 +58,9 @@ pub struct SearchEvents<S: Satellite> {
 }
 
 impl<S: Satellite> Chunk<S> {
-    /// 搜索所用的事例流：准入、GTI 过滤、排序、双增益去重。候选复核（`blink vet`）
-    /// 用的也是这一条，两边的窗内计数才对得上。
-    pub fn search_events(&self) -> SearchEvents<S> {
+    /// 搜索所用的事例流：准入、GTI 过滤、排序、双增益去重，不截到整点。候选复核
+    /// （`blink vet`）经 `Chunk::search_events` 取的也是这一条，两边的窗内计数才对得上。
+    pub fn search_stream(&self) -> SearchEvents<S> {
         // 事例准入见 `ChannelWindow::admits`；再按 GTI 过滤。
         //
         // **准入的道号窗是逐文件的，不是编译期常量**：归档里有两把能量梯，同一个
@@ -103,7 +103,7 @@ pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
         events,
         outside_gti: n_outside_gti,
         merged_gain_duplicates: n_merged,
-    } = chunk.search_events();
+    } = chunk.search_stream();
 
     let gti: Vec<[MissionElapsedTime<Gecam<S>>; 2]> = chunk
         .evt_file
@@ -198,7 +198,14 @@ pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
                     candidate.start,
                     candidate.stop,
                 )),
-                features: None,
+                features: Some({
+                    let best = candidate.start + candidate.delay;
+                    chunk.best_bin_features(
+                        &events,
+                        best.met(),
+                        (best + candidate.bin_size_best).met(),
+                    )
+                }),
             })
         })
         .collect::<Vec<_>>();

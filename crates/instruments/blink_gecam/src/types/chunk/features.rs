@@ -60,11 +60,12 @@ pub(super) fn cluster_heads<S: Satellite>(events: &[Event<S>]) -> Vec<Event<S>> 
 
 impl<S: Satellite> Chunk<S> {
     /// 候选最佳格 `[t0, t1]`（MET 秒）的形态量。`events` 是
-    /// [`Chunk::search_events`] 给的那条流。
+    /// [`Chunk::search_stream`] 给的那条流。
     ///
     /// | 名字 | 含义 |
     /// |---|---|
     /// | `n_core` | 最佳格内 GRD 事例数（对账量） |
+    /// | `n_grd_live` / `n_cpd_live` | 这一小时有数据的 GRD / CPD 路数（没有 CPD 产品时不写后者） |
     /// | `n_det_hit` | 最佳格内点亮的探头路数 |
     /// | `f2_n` / `f3_n` | 落在 ≥2 / ≥3 重严格同戳组里的事例数 |
     /// | `max_mult` | 最大同戳重数 |
@@ -113,6 +114,10 @@ impl<S: Satellite> Chunk<S> {
 
         let mut out: BTreeMap<String, f64> = [
             ("n_core", core.len() as f64),
+            (
+                "n_grd_live",
+                (self.evt_file.detector_count() - self.evt_file.stub_detectors()) as f64,
+            ),
             ("n_det_hit", detectors.len() as f64),
             ("f2_n", f2 as f64),
             ("f3_n", f3 as f64),
@@ -149,6 +154,7 @@ impl<S: Satellite> Chunk<S> {
                 same += (nearest == 0.0) as usize;
                 near += (nearest <= CPD_NEAR_SECONDS) as usize;
             }
+            out.insert("n_cpd_live".to_string(), cpd.detector_count() as f64);
             out.insert("cpd_core".to_string(), cpd_times.len() as f64);
             out.insert("cpd_same0".to_string(), same as f64);
             out.insert("cpd_near100ns".to_string(), near as f64);
