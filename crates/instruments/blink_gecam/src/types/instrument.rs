@@ -31,18 +31,22 @@ pub trait Satellite:
     const GRD_SUBDIR: &'static str;
     const CPD_SUBDIR: &'static str;
     const POSATT_SUBDIR: &'static str;
-    /// GRD 按读出板分的组，下标即组号，元素是探头号（`EVENTS%02d` 的号）。
+    /// GRB 判据用的探头分组，下标即组号，元素是探头号（`EVENTS%02d` 的号）。
+    /// 真 GRB 要同时照亮几组，单组的假信号则落在一组里。见 OPEN-QUESTIONS 第 44 条。
     ///
-    /// 分组是从数据里认出来的：停机时整块板的探头一起变成空壳表。A/B 的 6,460 个
-    /// B 星小时与 3,927 个 A 星小时里，部分空壳的形态全部是下面这五组的并集；C 星
-    /// 是前六路与后六路两组。见 OPEN-QUESTIONS 第 44 条。
-    const READOUT_BOARDS: &'static [&'static [u8]];
+    /// * A/B：组 = 读出板。分法是从数据里认出来的：停机时整块板的探头一起变成
+    ///   空壳表，部分空壳的形态全部是下面五组的并集。已知 GRB 里最亮一组占超出的
+    ///   0.21–0.35。
+    /// * C：读出板是前六路与后六路，恰好是朝向相反的两侧，GRB 只照亮一侧（最亮板
+    ///   占 0.8 以上），所以不能拿板当组。改为同侧两路一对，已知 GRB 占 0.37–0.42。
+    ///   代价是整块板的假信号在 C 星上分不出来，只挡得住单路的。
+    const GRB_GROUPS: &'static [&'static [u8]];
 
-    /// 探头所在的读出板；不在表里的探头号返回 `None`。
-    fn readout_board(detector_id: u8) -> Option<usize> {
-        Self::READOUT_BOARDS
+    /// 探头所在的组；不在表里的探头号返回 `None`。
+    fn grb_group(detector_id: u8) -> Option<usize> {
+        Self::GRB_GROUPS
             .iter()
-            .position(|board| board.contains(&detector_id))
+            .position(|group| group.contains(&detector_id))
     }
 }
 
@@ -90,7 +94,7 @@ macro_rules! satellite {
         const GRD_SUBDIR: &'static str = "GRD_evt";
         const CPD_SUBDIR: &'static str = "CPD_evt";
         const POSATT_SUBDIR: &'static str = "posatt";
-        const READOUT_BOARDS: &'static [&'static [u8]] = &[
+        const GRB_GROUPS: &'static [&'static [u8]] = &[
             &[1, 9, 11, 14, 16],
             &[2, 6, 13, 20, 25],
             &[3, 7, 12, 18, 23],
@@ -102,8 +106,8 @@ macro_rules! satellite {
         const GRD_SUBDIR: &'static str = "GRD_EVT";
         const CPD_SUBDIR: &'static str = "CPD_EVT";
         const POSATT_SUBDIR: &'static str = "POSATT";
-        const READOUT_BOARDS: &'static [&'static [u8]] =
-            &[&[1, 2, 3, 4, 5, 6], &[7, 8, 9, 10, 11, 12]];
+        const GRB_GROUPS: &'static [&'static [u8]] =
+            &[&[1, 4], &[2, 5], &[3, 6], &[7, 10], &[8, 11], &[9, 12]];
     };
 }
 
@@ -205,14 +209,14 @@ mod tests {
     }
 
     #[test]
-    fn every_detector_sits_on_exactly_one_readout_board() {
-        for (boards, detectors) in [(SatB::READOUT_BOARDS, 25u8), (SatC::READOUT_BOARDS, 12)] {
-            let mut ids: Vec<u8> = boards.iter().flat_map(|b| b.iter().copied()).collect();
+    fn every_detector_is_in_exactly_one_grb_group() {
+        for (groups, detectors) in [(SatB::GRB_GROUPS, 25u8), (SatC::GRB_GROUPS, 12)] {
+            let mut ids: Vec<u8> = groups.iter().flat_map(|b| b.iter().copied()).collect();
             ids.sort_unstable();
             assert_eq!(ids, (1..=detectors).collect::<Vec<_>>());
         }
-        assert_eq!(SatA::readout_board(24), Some(4));
-        assert_eq!(SatC::readout_board(13), None);
+        assert_eq!(SatA::grb_group(24), Some(4));
+        assert_eq!(SatC::grb_group(13), None);
     }
 
     #[test]
