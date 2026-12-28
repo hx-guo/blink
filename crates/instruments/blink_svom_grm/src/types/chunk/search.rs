@@ -1,10 +1,10 @@
+use super::live::LiveStream;
 use crate::types::Chunk;
 use crate::types::Event;
 use crate::types::SvomGrm;
 use blink_algorithms::detector_share::{MAX_DETECTOR_FRACTION, max_detector_fraction};
 use blink_algorithms::snapshot_stepping::SearchConfig;
 use blink_algorithms::snapshot_stepping::search_new;
-use blink_core::traits::Event as _;
 use blink_core::types::Attitude;
 use blink_core::types::MissionElapsedTime;
 use blink_core::types::Position;
@@ -27,39 +27,18 @@ pub(super) fn search(chunk: &Chunk) -> Vec<Signal<Event>> {
     // 过滤只修分子。分母（本底窗的时长）由 `search_new` 按同一份 GTI 夹到
     // 活时间里，否则紧挨缺口的好数据的本底窗仍会伸进空区——SAA 停机前是
     // 130–210 kc/s 的平台后硬切断，那里的候选本底会被压低一半。
-    let mut n_outside_gti = 0usize;
-    let mut events = chunk
-        .evt_file
-        .into_iter()
-        .filter(|event| event.keep())
-        .filter(|event| {
-            let inside = chunk.evt_file.gti_contains(event.time().met());
-            if !inside {
-                n_outside_gti += 1;
-            }
-            inside
-        })
-        .collect::<Vec<_>>();
-    // 三路各自内部会有几处微米级的时间抖动（1–5 个量化步），k 路归并把它
-    // 原样传了出来，而 search_new 假定输入有序。幅度大到有害的回跳已在
-    // `exclusion` 挡掉，剩下的排一下就干净了——数组本来就基本有序，代价很低。
-    events.sort();
-    // GTI 段内部还有没标出来的整段丢数（OPEN-QUESTIONS 第 36、37 条）：事例流里
-    // 一段远长于泊松所能给出的空白，而 GTI 照算活时间。本底窗压在上面时分子少、
-    // 分母不变，λ 被低估。把这类空白从活时间里切掉，交给 search_new 的多段夹取，
-    // 与第 11 条处理 GTI 标出的缺口是同一个办法。
-    let times: Vec<f64> = events.iter().map(|e| e.time().met()).collect();
-    let (live, dropouts) =
-        split_at_dropouts(&chunk.evt_file.gti_segments(), &times, DROPOUT_MIN_GAP);
+    //
+    // 事例与活时间段都由 `live` 给出，曝光（S5）与复核（S2）用的是同一份。
+    let LiveStream {
+        events,
+        segments,
+        dropouts,
+        outside_gti: n_outside_gti,
+    } = chunk.live_stream();
     let dropout_seconds: f64 = dropouts.iter().map(|(a, b)| b - a).sum();
-    let gti: Vec<[MissionElapsedTime<SvomGrm>; 2]> = live
-        .into_iter()
-        .map(|(start, stop)| {
-            [
-                MissionElapsedTime::new(start),
-                MissionElapsedTime::new(stop),
-            ]
-        })
+    let gti: Vec<[MissionElapsedTime<SvomGrm>; 2]> = segments
+        .iter()
+        .map(|&(start, stop)| [MissionElapsedTime::new(start), MissionElapsedTime::new(stop)])
         .collect();
     let results = search_new(
         &events,
@@ -158,95 +137,4 @@ pub(super) fn search(chunk: &Chunk) -> Vec<Signal<Event>> {
         .store((dropout_seconds * 1e6).round() as usize, Ordering::Relaxed);
 
     signals
-}
-
-/// 判为「丢数」的事例间隔下限（秒）。
-///
-/// 准入事例（ch25 起、扣标定源）在 GTI 内的速率实测不低于约 1 kc/s，20 ms 的空白
-/// 在泊松下的期望计数 ≥ 20、概率 ≤ 2e-9；一天约 2e8 个间隔，最坏速率下也只会把
-/// 不到一处真空白误切掉 20 ms，对曝光无影响。反过来，比它短的未切空白最多让 1 s
-/// 本底窗的活时间多算 2%，λ 偏低不到 2%。全档案普查见 OPEN-QUESTIONS 第 37 条。
-pub(super) const DROPOUT_MIN_GAP: f64 = 0.020;
-
-/// 把 GTI 段在事例流的长空白处切开。`times` 是进入搜索的事例时刻（已排序、已按
-/// GTI 过滤）。段内首个事例之前、末个事例之后的空白同样算（GTI 起止处数据晚到/早停）。
-/// 返回 (切开后的活时间段, 被切掉的空白)。空白的两端取在相邻两个事例上。
-pub(super) fn split_at_dropouts(
-    gti: &[(f64, f64)],
-    times: &[f64],
-    min_gap: f64,
-) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
-    let mut live = Vec::with_capacity(gti.len());
-    let mut gaps = Vec::new();
-    let mut i = 0usize;
-    for &(a, b) in gti {
-        while i < times.len() && times[i] < a {
-            i += 1;
-        }
-        let mut seg_start = a;
-        let mut prev = a;
-        while i < times.len() && times[i] <= b {
-            let t = times[i];
-            if t - prev > min_gap {
-                if prev > seg_start {
-                    live.push((seg_start, prev));
-                }
-                gaps.push((prev, t));
-                seg_start = t;
-            }
-            prev = t;
-            i += 1;
-        }
-        if b - prev > min_gap {
-            if prev > seg_start {
-                live.push((seg_start, prev));
-            }
-            gaps.push((prev, b));
-        } else if b > seg_start {
-            live.push((seg_start, b));
-        }
-    }
-    (live, gaps)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::split_at_dropouts;
-
-    #[test]
-    fn dense_stream_keeps_the_segment_whole() {
-        let times: Vec<f64> = (0..10_000).map(|k| 10.0 + k as f64 * 1e-3).collect();
-        let (live, gaps) = split_at_dropouts(&[(10.0, 19.9995)], &times, 0.02);
-        assert_eq!(live, vec![(10.0, 19.9995)]);
-        assert!(gaps.is_empty());
-    }
-
-    #[test]
-    fn inner_dropout_is_cut_out() {
-        let mut times: Vec<f64> = (0..1000).map(|k| k as f64 * 1e-3).collect();
-        times.extend((0..1000).map(|k| 1.599 + k as f64 * 1e-3));
-        let (live, gaps) = split_at_dropouts(&[(0.0, 2.6)], &times, 0.02);
-        assert_eq!(gaps.len(), 1);
-        assert!((gaps[0].0 - 0.999).abs() < 1e-12 && (gaps[0].1 - 1.599).abs() < 1e-12);
-        assert_eq!(live.len(), 2);
-        assert_eq!(live[0].0, 0.0);
-        assert!((live[1].1 - 2.6).abs() < 1e-12);
-    }
-
-    #[test]
-    fn late_start_and_early_stop_are_cut() {
-        let times: Vec<f64> = (0..1000).map(|k| 5.0 + k as f64 * 1e-3).collect();
-        let (live, gaps) = split_at_dropouts(&[(4.0, 7.0)], &times, 0.02);
-        assert_eq!(gaps.len(), 2);
-        assert_eq!(live, vec![(5.0, 5.999)]);
-    }
-
-    #[test]
-    fn two_segments_are_handled_independently() {
-        let mut times: Vec<f64> = (0..100).map(|k| k as f64 * 1e-3).collect();
-        times.extend((0..100).map(|k| 10.0 + k as f64 * 1e-3));
-        let (live, gaps) = split_at_dropouts(&[(0.0, 0.0995), (10.0, 10.0995)], &times, 0.02);
-        assert!(gaps.is_empty());
-        assert_eq!(live, vec![(0.0, 0.0995), (10.0, 10.0995)]);
-    }
 }

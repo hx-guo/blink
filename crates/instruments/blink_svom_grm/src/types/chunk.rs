@@ -1,4 +1,4 @@
-use blink_core::types::{Coverage, ExclusionReason, MissionElapsedTime};
+use blink_core::types::{Coverage, ExclusionReason, ExposureSample, MissionElapsedTime};
 
 use crate::io::file::{find_att_by_time, find_evt_by_time, find_orb_by_time};
 use crate::io::{AttFile, EvtFile, OrbFile};
@@ -9,6 +9,7 @@ use chrono::prelude::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod from_epoch;
+mod live;
 mod search;
 
 /// 判为「整段重复」的时间回跳幅度下限（秒）。
@@ -123,6 +124,11 @@ impl blink_core::traits::Chunk for Chunk {
             ));
         }
         diagnostics
+    }
+
+    /// 曝光与搜索同一口径：GTI 减去未标出的丢数，见 `live`。
+    fn exposure_samples(&self, step_seconds: f64) -> Option<Vec<ExposureSample>> {
+        Some(self.exposure_samples_impl(step_seconds))
     }
 
     fn last_modified(epoch: &DateTime<Utc>) -> Result<DateTime<Utc>, Error> {
