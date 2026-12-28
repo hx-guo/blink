@@ -1,8 +1,9 @@
 """Per-detector excess of bright GRBs, and the brightest-group share under candidate groupings."""
 import numpy as np
 from gev import *
-L = [("c","2023-03-07T15:44:06.6"),("c","2022-10-09T13:16:59"),("c","2023-08-12T18:58:12"),("c","2024-08-25T15:52:59"),("c","2023-02-04T21:44:27"),("c","2024-02-05T22:13:06"),("c","2023-12-15T09:47:24"),("c","2024-06-19T03:49:20"),
-     ("b","2021-06-19T23:59:25"),("b","2023-03-07T15:44:06.6"),("b","2021-07-04T19:33:24"),("b","2022-08-10T00:00:00")]
+import json, os
+EVENTS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "events.json")))  # times are kept out of the code
+L = EVENTS["grb_detectors"]
 G = {"c": {"board":[[1,2,3,4,5,6],[7,8,9,10,11,12]], "three-way":[[1,4,7,10],[2,5,8,11],[3,6,9,12]], "pairs":[[1,4],[2,5],[3,6],[7,10],[8,11],[9,12]]}, "b": {"board":BOARDS["ab"]}}
 for sat, ut in L:
     try: ev = window(sat, ut, -12, 32)

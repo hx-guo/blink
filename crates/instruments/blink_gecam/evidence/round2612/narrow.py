@@ -1,9 +1,11 @@
 import sys, csv, json, numpy as np, gzip
 sys.path.insert(0, "/scratchfs2/gecam/guohx/round2612/gecam")
 from gev import *
+import json, os
+EVENTS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "events.json")))  # times are kept out of the code
 V="/scratchfs2/gecam/guohx/team2610/gecam/run_v4/gecam-b/"
 cat = list(csv.DictReader(open("/scratchfs2/gecam/guohx/team2610/gecam/gecam_tgf_catalog.csv")))
-narrow = ['2021-04-25T22:31:42.346340','2021-06-21T22:38:57.377719','2021-07-21T19:38:54.539192','2021-07-21T20:47:36.299346','2021-07-21T20:47:40.807661','2021-08-01T04:38:29.069441','2021-08-09T05:40:44.260704','2021-09-15T16:47:50.907198','2021-10-05T10:16:04.302001','2021-10-21T15:36:52.734478','2021-12-13T23:34:18.149995','2022-06-15T18:06:04.110702']
+narrow = EVENTS["no_candidate_or_narrow"]
 for ut in narrow:
     d = ut[:10].replace("-", "")
     h = json.load(open(V + "%s/%s_hours.json" % (d[:4], d)))["hours"][int(ut[11:13])]

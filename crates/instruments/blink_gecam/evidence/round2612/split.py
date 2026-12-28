@@ -1,12 +1,14 @@
-"""Are S2/S3b thresholds, fitted on the published TGFs, stable out of sample? Fit on one random half, test on the other. Also the 2021-02-19 neighbours."""
+"""Are S2/S3b thresholds, fitted on the published TGFs, stable out of sample? Fit on one random half, test on the other. Also the neighbours of the one TGF that S5 removes."""
 import csv, gzip, numpy as np
 from scipy.stats import binom, poisson
+import json, os
+EVENTS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "events.json")))  # times are kept out of the code
 R=[]; nb=[]
 for i in range(8):
     with gzip.open("ana/s1_b_%d_rows.csv.gz"%i,"rt") as f:
         for r in csv.DictReader(f):
             if r["tgf"]: R.append(r)
-            if r["start"].startswith("2021-02-19T17:5"): nb.append(r)
+            if r["start"].startswith(EVENTS["burst_minute"]): nb.append(r)
 best={}
 for r in R:
     if float(r["log10_fa_m"])<=-3 and (r["tgf"] not in best or float(r["log10_fa_m"])<float(best[r["tgf"]]["log10_fa_m"])): best[r["tgf"]]=r

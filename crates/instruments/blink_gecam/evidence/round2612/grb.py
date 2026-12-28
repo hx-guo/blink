@@ -1,7 +1,9 @@
 """Readout-board share of known GRBs in 0.4 s windows, plus the same number for quiet times. usage: grb.py"""
 import numpy as np
 from gev import *
-L = [("b", "2021-01-21T18:41:48.8", 14), ("b", "2021-12-11T13:09:59.6", 20), ("c", "2023-03-07T15:44:06.6", 20), ("b", "2023-03-07T15:44:06.6", 20), ("c", "2022-10-09T13:16:59", 20), ("b", "2022-10-09T13:16:59", 20)]
+import json, os
+EVENTS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "events.json")))  # times are kept out of the code
+L = EVENTS["grb_boards"]
 for sat, ut, dur in L:
     try: ev = window(sat, ut, -12, dur+2)
     except Exception as e: print(sat, ut, "ERR", repr(e)); continue

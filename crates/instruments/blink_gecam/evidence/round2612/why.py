@@ -1,7 +1,9 @@
 import csv,gzip,json,numpy as np
 from gev import *
+import json, os
+EVENTS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "events.json")))  # times are kept out of the code
 V="/scratchfs2/gecam/guohx/team2610/gecam/run_v4/gecam-b/"
-for ut in ['2021-12-13T23:34:18.149995','2021-04-25T22:31:42.346340','2021-06-21T22:38:57.377719','2021-08-09T05:40:44.260704']:
+for ut in EVENTS["why"]:
     d=ut[:10].replace("-",""); u,f=split(ut); s0=u.hour*3600+u.minute*60+u.second+f; c=[]
     for r in csv.DictReader(gzip.open(V+"%s/%s_pool.csv.gz"%(d[:4],d),"rt")):
         a,g=split(r["start"]); x=a.hour*3600+a.minute*60+a.second+g-s0

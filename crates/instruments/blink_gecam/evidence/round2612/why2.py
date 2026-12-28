@@ -1,7 +1,9 @@
 import glob,json
 from gev import *
+import json, os
+EVENTS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "events.json")))  # times are kept out of the code
 V="/scratchfs2/gecam/guohx/team2610/gecam/run_v4/gecam-b/"
-for ut in ['2021-04-25T22:31:42.346340','2021-06-21T22:38:57.377719','2021-08-09T05:40:44.260704']:
+for ut in EVENTS["why2"]:
     b,f=split(ut); m=(b-EPOCH["b"]).total_seconds()+f; p=find("b","g",b.replace(minute=0,second=0))
     h=json.load(open(V+"%s/%s_hours.json"%(ut[:4],ut[:10].replace("-",""))))["hours"][b.hour]
     print("==",ut,"searched_s",h["searched_seconds"],"n_events",h["metrics"]["n_events"], h["metrics"].get("n_posatt_samples"))
