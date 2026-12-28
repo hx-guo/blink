@@ -30,8 +30,6 @@ pub struct Chunk {
     pub(super) dropped_single_detector: AtomicUsize,
     /// 因同一时间戳上挤了太多计数而被判为带电粒子、丢掉的候选数。
     pub(super) dropped_simultaneous: AtomicUsize,
-    /// 溢出对之后的候选数，见 `search`。否决打开时它们被丢掉，关着时照留、只计数。
-    pub(super) overflow_pair_candidates: AtomicUsize,
     /// 本小时内、落在各探头 GTI 并集之外而搜索前丢掉的事例数，见 `search`
     /// （整点前 120 s 的文件引导段不算在内）
     pub(super) events_outside_gti: AtomicUsize,
@@ -148,21 +146,9 @@ impl blink_core::traits::Chunk for Chunk {
         if simultaneous > 0 {
             diagnostics.push(("dropped_simultaneous", simultaneous as f64));
         }
-        let overflow_pair = self.overflow_pair_candidates.load(Ordering::Relaxed);
-        if overflow_pair > 0 {
-            let name = if self.options.overflow_pair_veto {
-                "dropped_overflow_pair"
-            } else {
-                "kept_overflow_pair"
-            };
-            diagnostics.push((name, overflow_pair as f64));
-        }
         // 非默认口径逐小时写明，关着就不写
         if self.options.bgo_only {
             diagnostics.push(("option_bgo_only", 1.0));
-        }
-        if self.options.overflow_pair_veto {
-            diagnostics.push(("option_overflow_pair_veto", 1.0));
         }
         let outside = self.events_outside_gti.load(Ordering::Relaxed);
         if outside > 0 {

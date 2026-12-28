@@ -10,9 +10,6 @@ pub struct SearchOptions {
     /// `GBM_BGO_ONLY=1`：只载两路 BGO。2017 年以前的逐小时数据本来就只有 BGO，
     /// 已发表目录的完备性与纯度都是在这个编制上量的。
     pub bgo_only: bool,
-    /// `GBM_OVERFLOW_PAIR_VETO=1`：否决溢出对之后的候选，见 `chunk::search`。
-    /// 不设时只计数、不丢弃。
-    pub overflow_pair_veto: bool,
 }
 
 impl SearchOptions {
@@ -21,7 +18,6 @@ impl SearchOptions {
         static OPTIONS: OnceLock<SearchOptions> = OnceLock::new();
         *OPTIONS.get_or_init(|| Self {
             bgo_only: switch("GBM_BGO_ONLY"),
-            overflow_pair_veto: switch("GBM_OVERFLOW_PAIR_VETO"),
         })
     }
 }
@@ -60,12 +56,6 @@ mod tests {
 
     #[test]
     fn the_default_changes_nothing() {
-        assert_eq!(
-            SearchOptions::default(),
-            SearchOptions {
-                bgo_only: false,
-                overflow_pair_veto: false
-            }
-        );
+        assert_eq!(SearchOptions::default(), SearchOptions { bgo_only: false });
     }
 }
