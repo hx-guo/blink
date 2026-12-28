@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::io::file::{find_poshist, find_tte};
 use crate::io::{PosHistFile, TteFile};
-use crate::types::{Detector, Event, FermiGbm};
+use crate::types::{Detector, Event, FermiGbm, SearchOptions};
 
 mod from_epoch;
 mod search;
@@ -21,6 +21,8 @@ pub struct Chunk {
     pub poshist: PosHistFile,
     /// 本小时实际到齐的探测器类型，顺序即分组下标。
     pub groups: Vec<Detector>,
+    /// 本小时按哪种口径载入与搜索
+    pub options: SearchOptions,
     pub(super) dropped_no_ephemeris: AtomicUsize,
     /// 峰值时刻取不到姿态、姿态留空的候选数（位置有，候选照留），见 `search`
     pub(super) without_attitude: AtomicUsize,
@@ -28,6 +30,8 @@ pub struct Chunk {
     pub(super) dropped_single_detector: AtomicUsize,
     /// 因同一时间戳上挤了太多计数而被判为带电粒子、丢掉的候选数。
     pub(super) dropped_simultaneous: AtomicUsize,
+    /// 溢出对之后的候选数，见 `search`。否决打开时它们被丢掉，关着时照留、只计数。
+    pub(super) overflow_pair_candidates: AtomicUsize,
     /// 本小时内、落在各探头 GTI 并集之外而搜索前丢掉的事例数，见 `search`
     /// （整点前 120 s 的文件引导段不算在内）
     pub(super) events_outside_gti: AtomicUsize,
@@ -144,6 +148,22 @@ impl blink_core::traits::Chunk for Chunk {
         if simultaneous > 0 {
             diagnostics.push(("dropped_simultaneous", simultaneous as f64));
         }
+        let overflow_pair = self.overflow_pair_candidates.load(Ordering::Relaxed);
+        if overflow_pair > 0 {
+            let name = if self.options.overflow_pair_veto {
+                "dropped_overflow_pair"
+            } else {
+                "kept_overflow_pair"
+            };
+            diagnostics.push((name, overflow_pair as f64));
+        }
+        // 非默认口径逐小时写明，关着就不写
+        if self.options.bgo_only {
+            diagnostics.push(("option_bgo_only", 1.0));
+        }
+        if self.options.overflow_pair_veto {
+            diagnostics.push(("option_overflow_pair_veto", 1.0));
+        }
         let outside = self.events_outside_gti.load(Ordering::Relaxed);
         if outside > 0 {
             diagnostics.push(("events_outside_gti", outside as f64));
@@ -173,7 +193,13 @@ impl blink_core::traits::Chunk for Chunk {
     }
 
     fn last_modified(epoch: &DateTime<Utc>) -> Result<DateTime<Utc>, Error> {
-        let mut paths: Vec<std::path::PathBuf> = Detector::NAI_NAMES
+        // 与 `from_epoch` 载的是同一批探头：只搜 BGO 时 NaI 文件更新不该触发重搜
+        let nai: &[&str] = if SearchOptions::get().bgo_only {
+            &[]
+        } else {
+            &Detector::NAI_NAMES
+        };
+        let mut paths: Vec<std::path::PathBuf> = nai
             .iter()
             .chain(Detector::BGO_NAMES.iter())
             .filter_map(|detector| find_tte(epoch, detector))

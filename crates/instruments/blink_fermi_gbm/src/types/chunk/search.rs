@@ -53,6 +53,63 @@ fn simultaneous_fraction(
     longest as f64 / window.len() as f64
 }
 
+/// 溢出对：b0 与 b1 在同一时刻都落进溢出道（PHA 127，约 40 MeV 以上）。TTE 时戳
+/// 量化 2 µs，允许差一格；取 1.5 格是因为 f64 在 MET 5e8 处的间隔约 0.1 µs，
+/// 正好取 2 µs 时差一格的对会随舍入时有时无。
+const OVERFLOW_PAIR_TOLERANCE: f64 = 3e-6;
+/// 溢出对的回看窗：最佳格起点之前这么多秒内到格末之间。
+///
+/// 实测（2012-11..2016-07，1300 天）溢出对落在格起点前几十微秒或格内，窗长从
+/// 50 µs 放到 1 ms 选出的集合不变，取 1 ms 只为留余量；偶然期望按溢出对速率
+/// 0.3/s 算是每候选 3e-4。
+const OVERFLOW_PAIR_LOOKBACK: f64 = 1e-3;
+
+/// `b0` 里与 `b1` 某个时刻相差不超过容差的那些时刻（两边都已升序）。
+fn coincident_times(b0: &[f64], b1: &[f64]) -> Vec<f64> {
+    b0.iter()
+        .filter(|t| {
+            let i = b1.partition_point(|x| *x < **t - OVERFLOW_PAIR_TOLERANCE);
+            b1.get(i).is_some_and(|x| *x - **t <= OVERFLOW_PAIR_TOLERANCE)
+        })
+        .copied()
+        .collect()
+}
+
+/// `pairs`（升序）里有没有落在格前回看窗到格末之间的。
+fn follows_overflow_pair(pairs: &[f64], best_start: f64, best_stop: f64) -> bool {
+    let i = pairs.partition_point(|t| *t < best_start - OVERFLOW_PAIR_LOOKBACK);
+    pairs.get(i).is_some_and(|t| *t <= best_stop)
+}
+
+/// 本小时两个 BGO 的溢出对时刻（升序）。
+///
+/// 一次高能宇宙线簇射同时穿过两块 BGO，两路各留一个溢出道事例，随后几百微秒内
+/// 两路都冒出一串软计数——同时性判据看不到它，因为溢出道在 `Event::keep` 里就被
+/// 丢掉了，而跟在后面的软计数分散在几十个时间戳上。所以这里直接回到原始事例流找。
+fn overflow_pairs(chunk: &Chunk) -> Vec<f64> {
+    const OVERFLOW: i16 = 127;
+    let overflow_times = |detector: Detector| -> Vec<f64> {
+        let mut times: Vec<f64> = chunk
+            .tte_files
+            .iter()
+            .filter(|file| file.detector == detector)
+            .flat_map(|file| {
+                file.time()
+                    .iter()
+                    .zip(file.pha().iter())
+                    .filter(|(_, pha)| **pha == OVERFLOW)
+                    .map(|(time, _)| *time)
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        times
+    };
+    coincident_times(
+        &overflow_times(Detector::Bgo0),
+        &overflow_times(Detector::Bgo1),
+    )
+}
+
 /// 逐路计数的基线窗半宽（秒）。与 GECAM 同口径。
 const DETECTOR_BASELINE_SECONDS: f64 = 1.0;
 
@@ -192,6 +249,8 @@ pub(super) fn search(chunk: &Chunk) -> Vec<Signal<Event>> {
     let mut n_without_attitude = 0usize;
     let mut n_single_detector = 0usize;
     let mut n_simultaneous = 0usize;
+    let mut n_overflow_pair = 0usize;
+    let pairs = overflow_pairs(chunk);
     let signals = results
         .into_iter()
         .filter_map(|candidate| {
@@ -204,6 +263,14 @@ pub(super) fn search(chunk: &Chunk) -> Vec<Signal<Event>> {
             if simultaneous_fraction(&events, best_start, best_stop) > MAX_SIMULTANEOUS_FRACTION {
                 n_simultaneous += 1;
                 return None;
+            }
+
+            // 溢出对之后的软计数串。丢不丢由选项定，数目总是记下来。
+            if follows_overflow_pair(&pairs, best_start.met(), best_stop.met()) {
+                n_overflow_pair += 1;
+                if chunk.options.overflow_pair_veto {
+                    return None;
+                }
             }
 
             // 单路毛刺否决：候选窗里一路探测器占了绝大多数计数就不是暴发。
@@ -259,6 +326,9 @@ pub(super) fn search(chunk: &Chunk) -> Vec<Signal<Event>> {
     chunk
         .dropped_simultaneous
         .store(n_simultaneous, Ordering::Relaxed);
+    chunk
+        .overflow_pair_candidates
+        .store(n_overflow_pair, Ordering::Relaxed);
     chunk.events_outside_gti.store(n_outside, Ordering::Relaxed);
 
     signals
@@ -357,6 +427,28 @@ mod tests {
             }
         }
         assert_eq!(Detector::unit_index("n12"), None);
+    }
+
+    #[test]
+    fn overflow_pairs_need_both_detectors_within_one_tick() {
+        // MET 5e8 处差一格（2 µs）的对不能因舍入丢掉，差两格的不算。
+        let t = 500_000_000.0;
+        let b0 = [t, t + 1.0, t + 2.0, t + 3.0];
+        let b1 = [t, t + 1.0 + 2e-6, t + 2.0 + 4e-6, t + 3.0 - 2e-6];
+        assert_eq!(coincident_times(&b0, &b1), vec![b0[0], b0[1], b0[3]]);
+        assert!(coincident_times(&b0, &[]).is_empty());
+    }
+
+    #[test]
+    fn an_overflow_pair_counts_from_the_lookback_to_the_bin_end() {
+        let (start, stop) = (1000.0, 1000.0003);
+        assert!(follows_overflow_pair(&[1000.0 - 20e-6], start, stop), "格前几十微秒");
+        assert!(follows_overflow_pair(&[1000.0001], start, stop), "格内");
+        assert!(!follows_overflow_pair(&[1000.0 - 1.1e-3], start, stop), "回看窗之前");
+        assert!(!follows_overflow_pair(&[1000.0004], start, stop), "格末之后");
+        assert!(!follows_overflow_pair(&[], start, stop));
+        // 窗前窗后各一对、窗内没有
+        assert!(!follows_overflow_pair(&[999.0, 1001.0], start, stop));
     }
 
     fn fraction(times: &[f64]) -> f64 {

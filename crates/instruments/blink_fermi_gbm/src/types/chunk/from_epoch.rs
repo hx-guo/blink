@@ -4,7 +4,7 @@ use chrono::{TimeDelta, prelude::*};
 use super::Chunk;
 use crate::io::file::{find_poshist, find_tte};
 use crate::io::{PosHistFile, TteFile};
-use crate::types::{Detector, FermiGbm};
+use crate::types::{Detector, FermiGbm, SearchOptions};
 
 pub(super) fn from_epoch(epoch: &DateTime<Utc>) -> Result<Chunk, Error> {
     // 没有星历就没法给候选定位，这一小时也就没有意义。
@@ -16,7 +16,11 @@ pub(super) fn from_epoch(epoch: &DateTime<Utc>) -> Result<Chunk, Error> {
     // 2017-10 之前 NaI 没有逐小时数据，2020 年 BGO 只在单独的 BGO/ 目录里。
     let mut tte_files = Vec::new();
     let mut groups = Vec::new();
+    let options = SearchOptions::get();
     for detector in Detector::ALL {
+        if options.bgo_only && detector == Detector::Nai {
+            continue;
+        }
         let mut found_any = false;
         for name in detector.names() {
             let Some(path) = find_tte(epoch, name) else {
@@ -47,10 +51,12 @@ pub(super) fn from_epoch(epoch: &DateTime<Utc>) -> Result<Chunk, Error> {
         tte_files,
         poshist,
         groups,
+        options,
         dropped_no_ephemeris: Default::default(),
         without_attitude: Default::default(),
         dropped_single_detector: Default::default(),
         dropped_simultaneous: Default::default(),
+        overflow_pair_candidates: Default::default(),
         events_outside_gti: Default::default(),
     })
 }
