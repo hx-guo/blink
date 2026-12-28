@@ -7,13 +7,16 @@ Two levels, both within MAX_KM of the sub-satellite point (times are group time 
   group  any GLM group GROUP[0] .. GROUP[1] ms after the burst (also inside a flash that had already begun)
 A candidate is associated if any satellite in view sees it. The chance probability of a candidate is the fraction of its own
 time-shifted trials within +-5 min (same storm, same position) that are associated by the same rule.
+The windows were set on the even half of the dates of the HXMT/SVOM TGFs with a WWLLN stroke (glm_window.py fit): the
+onset window is widened from the peak while a bin holds more than twice its chance count, the group window while the newly
+associated trials exceed those expected by chance. The odd half is the test sample.
 The WWLLN fields are kept apart. glm_cov = 0 means no GLM data at that time and place, not "no lightning".
 """
 import sys
 import numpy as np, pandas as pd
-from glm_window import load, KEY
+from glm_window import load, half, KEY
 
-ONSET, GROUP, MAX_KM = (-3.0, 6.0), (-3.0, 12.0), 800.0
+ONSET, GROUP, MAX_KM = (-6.0, 10.0), (-4.0, 10.0), 800.0
 SLOT = {16: -75.2, 17: -137.2, 18: -137.0, 19: -75.2}
 
 
@@ -83,6 +86,8 @@ def main():
     show(c[c.direct], ['inst', 'era'], 'the same, WWLLN yes and not together')
     c = c.assign(day=np.where(c.sun_el > 0, 'day', 'night'), view=pd.cut(c.glm_view_deg, [0, 15, 25, 35, 45]), slot=np.where(c.glm_sats.str.contains('16|19'), np.where(c.glm_sats.str.contains('17|18'), 'both', 'east'), 'west'))
     t = c[(c.inst == 'HXMT') & (c.ww_assoc == 1)]
+    show(t, np.where(half(t.t) == 0, 'fit', 'test'), 'HXMT with a WWLLN stroke, fit and test halves')
+    show(t, [t.ww_p > 0.01, t.fa <= 1e-5], 'HXMT with a WWLLN stroke, by (WWLLN chance > 0.01, f_a <= 1e-5)')
     for k in ('day', 'view', 'slot'):
         show(t, k, f'HXMT with a WWLLN stroke, by {k}')
     show(c[(c.inst == 'HXMT') & c.direct], ['era', 'day'], 'HXMT f_a <= 1e-5 by era and day/night')
