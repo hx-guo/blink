@@ -32,7 +32,7 @@ const MAX_DETECTORS: u8 = 99;
 ///
 /// 要求零列而不只是零行，是因为**零行但有列**是正常的：CPD 本底率只有 GRD
 /// 的百分之几，一小时真的可以一个事例都没有，那是测量结果不是占位。
-fn is_stub(info: &fitsio_pure::compat::hdu::HduInfo) -> bool {
+pub(crate) fn is_stub(info: &fitsio_pure::compat::hdu::HduInfo) -> bool {
     matches!(
         info,
         fitsio_pure::compat::hdu::HduInfo::TableInfo {
@@ -47,7 +47,10 @@ pub struct CpdFile<S: Satellite> {
     time: Vec<f64>,
     /// 与 `time` 平行的探头号，用来区分「一路响」和「多路同时响」。
     unit: Vec<u8>,
+    /// 有数据的路数（空壳那几路不算）。
     detector_count: usize,
+    /// 零行零列的空壳路数（部分空壳时 > 0）。
+    stub_tables: usize,
     _satellite: PhantomData<S>,
 }
 
@@ -83,17 +86,14 @@ impl<S: Satellite> CpdFile<S> {
         if detector_count == 0 {
             return Err(Error::InvalidData(format!("{path} 里一个 EVENTS 表也没有")));
         }
-        // 每一路都是空壳才算占位文件。**只有全空才降级**：真数据里掺了一张
-        // 空壳表是另一回事，那说明产品本身有问题，不该悄悄当成「没有 CPD」。
+        // 每一路都是空壳才算占位文件，降级成「这一小时没有 CPD」。
         if stub_tables == detector_count {
             return Ok(None);
         }
-        if stub_tables > 0 {
-            return Err(Error::InvalidData(format!(
-                "{path}：{detector_count} 路 CPD 里有 {stub_tables} 路是零行零列的空壳、\
-                 其余有数据——这不是占位文件，是产品出了问题"
-            )));
-        }
+        // 部分空壳（几路零行零列、其余有数据）**只丢那几路**，不拖死整小时的 GRD。
+        // 停机是按路发生的，管线给停掉的路写空壳占位；run_v4 实测因此整小时判
+        // corrupt 的有 A 59、B 155、C 63 小时，其中含一个 GBM 触发证实的 TGF。
+        // 空了几路记进 `stub_tables`，不静默。
 
         rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         let (time, unit) = rows.into_iter().unzip();
@@ -101,7 +101,8 @@ impl<S: Satellite> CpdFile<S> {
         Ok(Some(Self {
             time,
             unit,
-            detector_count,
+            detector_count: detector_count - stub_tables,
+            stub_tables,
             _satellite: PhantomData,
         }))
     }
@@ -110,10 +111,20 @@ impl<S: Satellite> CpdFile<S> {
         self.detector_count
     }
 
+    /// 本小时 CPD 文件里零行零列的空壳路数。
+    pub fn stub_tables(&self) -> usize {
+        self.stub_tables
+    }
+
     fn range(&self, start: f64, stop: f64) -> std::ops::Range<usize> {
         let lower = self.time.partition_point(|t| *t < start);
         let upper = self.time.partition_point(|t| *t <= stop);
         lower..upper
+    }
+
+    /// `[start, stop]` 内的 CPD 事例时刻（升序）。
+    pub fn times_within(&self, start: f64, stop: f64) -> &[f64] {
+        &self.time[self.range(start, stop)]
     }
 
     /// `[start, stop]` 内的 CPD 事例数。
@@ -156,6 +167,7 @@ mod tests {
             time,
             unit,
             detector_count: 8,
+            stub_tables: 0,
             _satellite: PhantomData,
         }
     }

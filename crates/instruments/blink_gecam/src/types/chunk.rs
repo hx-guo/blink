@@ -83,10 +83,16 @@ impl<S: Satellite> blink_core::traits::Chunk for Chunk<S> {
         let reversals = self.evt_file.time_reversals();
         let mut diagnostics = vec![
             ("n_detectors", self.evt_file.detector_count() as f64),
+            // 空壳路：槽位在、数据没有。有数据的路数是两者之差
+            ("n_stub_detectors", self.evt_file.stub_detectors() as f64),
             // 0 就是「这一小时没有 CPD 文件」，据此把空 acd 与真零区分开
             (
                 "n_cpd_detectors",
                 self.cpd_file.as_ref().map_or(0, CpdFile::detector_count) as f64,
+            ),
+            (
+                "n_cpd_stub_tables",
+                self.cpd_file.as_ref().map_or(0, CpdFile::stub_tables) as f64,
             ),
             ("n_events", self.evt_file.len() as f64),
             ("n_posatt_samples", self.posatt_file.len() as f64),

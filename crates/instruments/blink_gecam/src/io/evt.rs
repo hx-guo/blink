@@ -25,7 +25,6 @@ use gti_hdu::GtiHdu;
 use crate::types::event::{ChannelWindow, MIN_ENERGY_KEV};
 use crate::types::{Event, instrument::Satellite};
 
-
 pub struct EvtFile<S: Satellite> {
     gti: GtiHdu,
     detectors: Vec<EventsHdu<S>>,
@@ -33,7 +32,17 @@ pub struct EvtFile<S: Satellite> {
     /// 本文件的事例准入道号窗，由本文件的 EBOUNDS 现算。**不是编译期常量**
     /// ——归档里有两把能量梯，见 [`ebounds_hdu`]。
     channels: ChannelWindow,
+    /// [`HARD_ENERGY_KEV`] 在本文件梯子上落在的道号。只用于记录硬度，不参与准入。
+    hard_channel: i16,
+    /// `EVENTS%02d` 的槽位数，含空壳路。
+    slots: usize,
+    /// 零行零列的空壳路数。
+    stub_detectors: usize,
 }
+
+/// 硬度分界能量。取已发表 GECAM TGF 目录 `HardnessRatio_200keV` 同一个分界，
+/// 便于拿目录当尺子比；只进形态量，不参与准入。
+pub const HARD_ENERGY_KEV: f64 = 200.0;
 
 /// 文件里各 HDU 的 EXTNAME（转成大写）；没有 EXTNAME 的（主 HDU）跳过。
 fn extnames(
@@ -82,14 +91,34 @@ impl<S: Satellite> EvtFile<S> {
         let channels = ChannelWindow::new(ladder.min_channel, ladder.length);
         let gti = GtiHdu::from_fptr(&fptr)?;
 
-        // 路数随星而异（A/B 25 路、C 12 路），由文件里的表名定；每一路都必须读得出来
+        let hard_channel = ebounds
+            .ladder(HARD_ENERGY_KEV)
+            .map_err(|error| Error::InvalidData(format!("{path}: {error}")))?
+            .min_channel;
+
+        // 路数随星而异（A/B 25 路、C 12 路），由文件里的表名定。
+        //
+        // 零行零列的空壳表是某一路停机时管线写的占位，**只跳过那一路**：停掉的是
+        // 几路，不是整台仪器。空壳以外读不出来的表照旧整小时报错。槽位数按表名记，
+        // 逐路向量的下标因此不变；空了几路进逐小时账本（`n_stub_detectors`）。
         let count = grd_table_count(&extnames(&fptr)?)
             .map_err(|error| Error::InvalidData(format!("{path}: {error}")))?;
         let mut detectors = Vec::new();
+        let mut stub_detectors = 0usize;
         for id in 1..=count {
+            let info = fptr.hdu(format!("EVENTS{id:02}").as_str())?.info(&fptr)?;
+            if crate::io::cpd::is_stub(&info) {
+                stub_detectors += 1;
+                continue;
+            }
             let hdu = EventsHdu::from_fptr(&fptr, id)
                 .map_err(|error| Error::InvalidData(format!("{path}: EVENTS{id:02}: {error}")))?;
             detectors.push(hdu);
+        }
+        if detectors.is_empty() {
+            return Err(Error::InvalidData(format!(
+                "{path}: {count} 路 EVENTS 全是零行零列的空壳"
+            )));
         }
 
         let time_reversals = detectors
@@ -102,6 +131,9 @@ impl<S: Satellite> EvtFile<S> {
             detectors,
             time_reversals,
             channels,
+            hard_channel,
+            slots: count as usize,
+            stub_detectors,
         })
     }
 
@@ -110,9 +142,19 @@ impl<S: Satellite> EvtFile<S> {
         self.channels
     }
 
-    /// 本文件里的探头路数。
+    /// [`HARD_ENERGY_KEV`] 在本文件梯子上的道号（逐文件，理由同 `channels`）。
+    pub fn hard_channel(&self) -> i16 {
+        self.hard_channel
+    }
+
+    /// 本文件的 `EVENTS%02d` 槽位数（含空壳路），逐路向量按它开长度。
     pub fn detector_count(&self) -> usize {
-        self.detectors.len()
+        self.slots
+    }
+
+    /// 空壳（零行零列）的路数；有数据的路数 = `detector_count() - stub_detectors()`。
+    pub fn stub_detectors(&self) -> usize {
+        self.stub_detectors
     }
 
     /// 各路合计的事例数（未过滤）。
