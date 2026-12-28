@@ -41,6 +41,9 @@ const LADDER_JOIN_TOLERANCE: f64 = 1e-4;
 /// 896 道版压根没有溢出块（梯子一路到表尾），这一条在那一段没有输入。
 const OVERFLOW_MAX_KEV: f64 = 20000.0;
 const OVERFLOW_MAX_KEV_LEGACY: f64 = 0.0;
+/// 第三个版本号：GECAM-B 2020-12（发射后头一个月）的溢出道 `E_MAX` 是 999999 keV，
+/// 梯子本身（起点、连续性、梯顶）与 470 道版逐条相同，见 OPEN-QUESTIONS 第 43 条。
+const OVERFLOW_MAX_KEV_2020: f64 = 999_999.0;
 
 /// 这张表里的能量梯：长度与能阈道，两个都是**逐文件**现算的。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,12 +112,14 @@ impl EboundsHdu {
         if length < self.e_max.len() {
             let overflow = self.e_max[length] as f64;
             let sentinel = (overflow - OVERFLOW_MAX_KEV).abs() <= 1.0
-                || (overflow - OVERFLOW_MAX_KEV_LEGACY).abs() <= 1.0;
+                || (overflow - OVERFLOW_MAX_KEV_LEGACY).abs() <= 1.0
+                || (overflow - OVERFLOW_MAX_KEV_2020).abs() <= 1.0;
             if !sentinel {
                 return Err(Error::InvalidData(format!(
                     "GECAM ch{length} 的 E_MAX 是 {overflow:.1} keV，\
-                     不是溢出道该有的 {OVERFLOW_MAX_KEV:.0}（新生成器）\
-                     或 {OVERFLOW_MAX_KEV_LEGACY:.0}（2022-01-14 之前的旧生成器）"
+                     不是溢出道该有的 {OVERFLOW_MAX_KEV:.0}（新生成器）、\
+                     {OVERFLOW_MAX_KEV_LEGACY:.0}（2022-01-14 之前的旧生成器）\
+                     或 {OVERFLOW_MAX_KEV_2020:.0}（2020-12）"
                 )));
             }
         }
@@ -259,6 +264,17 @@ mod tests {
             legacy.e_max[k] = 0.0;
         }
         assert_eq!(legacy.ladder(40.0).unwrap().length, LADDER_470 as i16);
+    }
+
+    /// GECAM-B 2020-12 的溢出哨兵是 999999 keV；梯子没变，照样得过。
+    #[test]
+    fn the_december_2020_overflow_sentinel_is_accepted() {
+        let mut table = ebounds_470();
+        for row in LADDER_470..table.e_max.len() {
+            table.e_max[row] = OVERFLOW_MAX_KEV_2020 as f32;
+        }
+        let ladder = table.ladder(40.0).expect("2020-12 的哨兵该过");
+        assert_eq!(ladder.length, LADDER_470 as i16);
     }
 
     /// 放行 0.0 不能顺带放行"溢出道其实是梯子的延续"这种表——那种表里道号
