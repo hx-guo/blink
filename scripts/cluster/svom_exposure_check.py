@@ -4,7 +4,7 @@ import sys,glob,tarfile,json,collections,datetime as dt,math,numpy as np
 from astropy.io import fits
 A="/gecamfs/SVOM/Archived-DATA/GRM-DATA/L1B/daily"; E0=dt.datetime(2017,1,1); B="/scratchfs2/gecam/guohx/round2612/svom/"
 T={}
-for f in glob.glob(B+"out_full/w*.tar"):
+for f in glob.glob(B+"out_full*/w*.tar"):
     with tarfile.open(f) as t:
         for m in t:
             if m.name.endswith(("_exposure.json","_hours.json")) and any(d.replace("-","") in m.name for d in sys.argv[1:]): T[m.name.split("/")[-1]]=json.load(t.extractfile(m))

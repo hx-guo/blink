@@ -1,4 +1,4 @@
-use super::live::LiveStream;
+use super::live::{LiveStream, clip};
 use crate::types::Chunk;
 use crate::types::Event;
 use crate::types::SvomGrm;
@@ -35,7 +35,11 @@ pub(super) fn search(chunk: &Chunk) -> Vec<Signal<Event>> {
         dropouts,
         outside_gti: n_outside_gti,
     } = chunk.live_stream();
-    let dropout_seconds: f64 = dropouts.iter().map(|(a, b)| b - a).sum();
+    // 只计本小时内的部分：文件里整点之前那一截归上一小时，曝光也不计它
+    let dropout_seconds: f64 = clip(&dropouts, chunk.span[0].met(), chunk.span[1].met())
+        .iter()
+        .map(|(a, b)| b - a)
+        .sum();
     let gti: Vec<[MissionElapsedTime<SvomGrm>; 2]> = segments
         .iter()
         .map(|&(start, stop)| [MissionElapsedTime::new(start), MissionElapsedTime::new(stop)])

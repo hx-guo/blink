@@ -2,7 +2,7 @@
 # unpack the per-worker tars in node-local space, WWLLN association, catalogue; keep single files only
 B=/scratchfs2/gecam/guohx/round2612/svom
 W=$(mktemp -d ${TMPDIR:-/tmp}/svomww.XXXXXX); trap 'rm -rf $W' EXIT
-cd $W; for t in $B/out_full/w*.tar; do tar xf $t; done
+cd $W; for t in $B/out_full*/w*.tar; do tar xf $t; done
 want=$(wc -l < $B/days_full.txt)
 echo "exposure $(find data -name '*_exposure.json' | wc -l) (days without a searched hour have none)"
 for k in signals hours vet; do n=$(find data -name "*_$k.json" | wc -l); echo "$k $n / $want"; [ $n -eq $want ] || { echo INCOMPLETE; exit 1; }; done

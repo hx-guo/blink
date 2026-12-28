@@ -95,7 +95,7 @@ impl Chunk {
 }
 
 /// 各段截到 `[from, to]`，空段去掉。相邻小时文件重叠 100 s，不截会重复计时。
-fn clip(segments: &[(f64, f64)], from: f64, to: f64) -> Vec<(f64, f64)> {
+pub(super) fn clip(segments: &[(f64, f64)], from: f64, to: f64) -> Vec<(f64, f64)> {
     segments
         .iter()
         .map(|&(a, b)| (a.max(from), b.min(to)))
