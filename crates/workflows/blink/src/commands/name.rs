@@ -15,8 +15,12 @@
 //! * `public_instruments.txt`  一行一个仪器名；不在名单里的仪器不发编号
 //!
 //! 匹配：同一仪器峰值差 ≤ 1 ms 或时间窗重叠即同一事件；不同仪器之间峰值差
-//! ≤ 星间距离/c + 1 ms。一个连通块里按（编号分配先后, 峰值差）贪心配对，于是
+//! ≤ 星间距离/c + 1 ms，且两颗星相距 ≤ 3000 km（TGF 只照亮源周围几百公里，更远的同时
+//! 信号是宇宙暴，只报告、不并）。一个连通块里按（编号分配先后, 峰值差）贪心配对，于是
 //! 拆分时编号跟着最近的那个走、合并时留最早分配的编号。
+//!
+//! 一个编号下每台仪器至多一个探测。某台仪器的探测消失、但别的仪器还看得到时，只撤回
+//! 那一条探测，编号照旧有效。
 //!
 //! 只给 `final` 事件发编号；`provisional` 事件可以对上已有编号（数据重发后回到
 //! provisional 的情形），但不会因此撤销，也不发新号。
@@ -34,6 +38,9 @@ use std::path::Path;
 const SAME_EVENT_NS: i64 = 1_000_000;
 /// 不同仪器之间在光行时差之外再放宽的量（纳秒）
 const CROSS_SLACK_NS: i64 = 1_000_000;
+/// 两颗星能看到同一个 TGF 的最大距离。TGF 的探测限于源周围约 800 km（跨星证实的 10 个
+/// 相距 105–1216 km），对照用的宽限是每颗星 1500 km，取其两倍。
+const MAX_COVISIBLE_KM: f64 = 3000.0;
 const LIGHT_SPEED_KM_S: f64 = 299_792.458;
 const EARTH_RADIUS_KM: f64 = 6371.0;
 
@@ -152,11 +159,26 @@ fn ecef(lon: &str, lat: &str, alt_km: &str) -> Option<[f64; 3]> {
     Some([r * lat.cos() * lon.cos(), r * lat.cos() * lon.sin(), r * lat.sin()])
 }
 
-fn light_time_ns(a: &[String; 3], b: &[String; 3]) -> Option<i64> {
-    let p = ecef(&a[0], &a[1], &a[2])?;
-    let q = ecef(&b[0], &b[1], &b[2])?;
-    let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
-    Some((d / LIGHT_SPEED_KM_S * 1e9) as i64)
+fn distance_km(a: [&str; 3], b: [&str; 3]) -> Option<f64> {
+    let p = ecef(a[0], a[1], a[2])?;
+    let q = ecef(b[0], b[1], b[2])?;
+    Some(((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt())
+}
+
+/// 两台仪器的探测在光行时差内同时
+struct Coincidence {
+    dt_ns: i64,
+    distance_km: f64,
+}
+
+fn coincidence(d: &Detection, e: &Event) -> Option<Coincidence> {
+    let distance_km = distance_km(
+        [&d.longitude, &d.latitude, &d.altitude_km],
+        [&e.longitude, &e.latitude, &e.altitude_km],
+    )?;
+    let light_ns = (distance_km / LIGHT_SPEED_KM_S * 1e9) as i64;
+    let dt_ns = (ns(&d.peak) - ns(&e.peak)).abs();
+    (dt_ns <= light_ns + CROSS_SLACK_NS).then_some(Coincidence { dt_ns, distance_km })
 }
 
 fn same_instrument_match(d: &Detection, e: &Event) -> bool {
@@ -172,6 +194,8 @@ struct Plan {
     reinstated: Vec<String>,
     /// (编号, 原因)
     retracted: Vec<(String, String)>,
+    /// (编号, 原因)：本仪器的探测消失，别的仪器还有，编号保留
+    withdrawn: Vec<(String, String)>,
     /// (被并的编号, 保留的编号)
     merged: Vec<(String, String)>,
     /// (已有编号, 事件下标)：另一台仪器探测到的同一事件
@@ -179,6 +203,8 @@ struct Plan {
     /// (新编号, 事件下标)
     new: Vec<(String, usize)>,
     provisional_unnamed: usize,
+    /// (别的仪器的编号, 事件下标, 距离 km)：光行时差内同时、但相距太远，不是同一个 TGF
+    far: Vec<(String, usize, f64)>,
 }
 
 struct Registry {
@@ -296,7 +322,15 @@ fn plan(
                     })
                     .map(|(_, _, reason)| format!("rejected:{reason}"))
                     .unwrap_or_else(|| "not_in_catalog".to_string());
-                plan.retracted.push((d.name.clone(), reason));
+                let seen_elsewhere = registry
+                    .detections
+                    .iter()
+                    .any(|o| o.name == d.name && o.instrument != instrument);
+                if seen_elsewhere {
+                    plan.withdrawn.push((d.name.clone(), reason));
+                } else {
+                    plan.retracted.push((d.name.clone(), reason));
+                }
             }
             None => {}
         }
@@ -316,22 +350,40 @@ fn plan(
     }
     let mut unnamed: Vec<usize> = (0..events.len()).filter(|&i| event_name[i].is_none()).collect();
     unnamed.sort_by_key(|&i| ns(&events[i].peak));
+
+    // 跨仪器：时间差最小的先配，一个编号只收本仪器的一个事件（已经有的不再收）
+    let mut taken: BTreeSet<&str> = registry
+        .detections
+        .iter()
+        .filter(|d| d.instrument == instrument)
+        .map(|d| d.name.as_str())
+        .collect();
+    let mut near: Vec<(i64, usize, &str)> = Vec::new();
+    for &i in unnamed.iter().filter(|&&i| events[i].final_) {
+        for d in &others {
+            match coincidence(d, &events[i]) {
+                Some(c) if c.distance_km <= MAX_COVISIBLE_KM => near.push((c.dt_ns, i, &d.name)),
+                Some(c) => plan.far.push((d.name.clone(), i, c.distance_km)),
+                None => {}
+            }
+        }
+    }
+    near.sort();
+    let mut cross: BTreeMap<usize, String> = BTreeMap::new();
+    for (_, i, name) in near {
+        if !cross.contains_key(&i) && taken.insert(name) {
+            cross.insert(i, name.to_string());
+        }
+    }
+
     for i in unnamed {
         let e = &events[i];
         if !e.final_ {
             plan.provisional_unnamed += 1;
             continue;
         }
-        let here = [e.longitude.clone(), e.latitude.clone(), e.altitude_km.clone()];
-        let cross = others.iter().find(|d| {
-            let there = [d.longitude.clone(), d.latitude.clone(), d.altitude_km.clone()];
-            match light_time_ns(&here, &there) {
-                Some(light) => (ns(&d.peak) - ns(&e.peak)).abs() <= light + CROSS_SLACK_NS,
-                None => false,
-            }
-        });
-        if let Some(d) = cross {
-            plan.cross.push((d.name.clone(), i));
+        if let Some(name) = cross.remove(&i) {
+            plan.cross.push((name, i));
             continue;
         }
         let date = ns_date(ns(&e.peak));
@@ -397,6 +449,9 @@ fn apply(
         set_status(&mut names, name, "merged", "merged", keep);
     }
 
+    detections.retain(|d| {
+        !(d.instrument == instrument && plan.withdrawn.iter().any(|(name, _)| *name == d.name))
+    });
     let mut changes = Vec::new();
     for (name, i) in &plan.matched {
         let e = &events[*i];
@@ -423,6 +478,9 @@ fn apply(
     }
     for (name, field, old, new) in changes {
         history.push(format!("{name},{now},{version},{instrument}:{field},{old},{new}"));
+    }
+    for (name, reason) in &plan.withdrawn {
+        history.push(format!("{name},{now},{version},detection,{instrument},{reason}"));
     }
     for (name, i) in &plan.cross {
         detections.push(detection_of(name, instrument, &events[*i], version));
@@ -551,11 +609,21 @@ pub fn cmd_name(catalog: &Path, registry_dir: &Path, version: &str, mode: Apply)
     for (name, reason) in &plan.retracted {
         println!("  RETRACT   {name}  ({reason})");
     }
+    for (name, reason) in &plan.withdrawn {
+        println!("  WITHDRAW  {name} -= {instrument}  ({reason}); other instruments still have it");
+    }
     for (name, keep) in &plan.merged {
         println!("  MERGE     {name} -> {keep}");
     }
     for (name, i) in &plan.cross {
         println!("  DETECTION {name} += {instrument} {}", events[*i].peak);
+    }
+    for (name, i, km) in &plan.far {
+        println!(
+            "  FAR       {name} and {instrument} {} coincide within the light travel time but are \
+             {km:.0} km apart: a cosmic burst, not one TGF",
+            events[*i].peak
+        );
     }
     for (name, i) in plan.new.iter().take(20) {
         println!("  NEW       {name}  {}", events[*i].peak);
@@ -563,7 +631,10 @@ pub fn cmd_name(catalog: &Path, registry_dir: &Path, version: &str, mode: Apply)
     if plan.new.len() > 20 {
         println!("  NEW       ... {} more", plan.new.len() - 20);
     }
-    let held = !(plan.reinstated.is_empty() && plan.retracted.is_empty() && plan.merged.is_empty());
+    let held = !(plan.reinstated.is_empty()
+        && plan.retracted.is_empty()
+        && plan.withdrawn.is_empty()
+        && plan.merged.is_empty());
     match mode {
         Apply::DryRun => {
             println!("dry run: nothing written (use --apply)");
@@ -574,8 +645,9 @@ pub fn cmd_name(catalog: &Path, registry_dir: &Path, version: &str, mode: Apply)
             let reinstated = std::mem::take(&mut plan.reinstated);
             plan.matched.retain(|(name, _)| !reinstated.contains(name));
             plan.retracted.clear();
+            plan.withdrawn.clear();
             plan.merged.clear();
-            println!("held for review (apply with --apply after checking): the REINSTATE/RETRACT/MERGE lines above");
+            println!("held for review (apply with --apply after checking): the REINSTATE/RETRACT/WITHDRAW/MERGE lines above");
         }
         _ => {}
     }
@@ -820,6 +892,136 @@ mod tests {
         assert_eq!(f.names().len(), 1);
         let detections = load_registry(&f.dir.join("registry")).detections;
         assert_eq!(detections.iter().filter(|d| d.name == "261021AA").count(), 2);
+    }
+
+    fn at(instrument: &str, name: &str, peak: DateTime<Utc>, place: [f64; 3]) -> Detection {
+        let e = event(peak, place);
+        detection_of(name, instrument, &e, "v")
+    }
+
+    fn event(peak: DateTime<Utc>, place: [f64; 3]) -> Event {
+        let text = serde_json::to_string(&peak).unwrap().trim_matches('"').to_string();
+        Event {
+            final_: true,
+            start: text.clone(),
+            stop: text.clone(),
+            peak: text,
+            fa: "1e-9".into(),
+            count: "20".into(),
+            longitude: place[0].to_string(),
+            latitude: place[1].to_string(),
+            altitude_km: place[2].to_string(),
+        }
+    }
+
+    fn registry(detections: Vec<Detection>) -> Registry {
+        let names = detections
+            .iter()
+            .map(|d| NameRow {
+                name: d.name.clone(),
+                peak_utc: d.peak.clone(),
+                assigned_at: "t".into(),
+                assigned_by: "b".into(),
+                status: "active".into(),
+                status_reason: String::new(),
+                merged_into: String::new(),
+                status_changed_at: String::new(),
+            })
+            .collect();
+        Registry { names, detections, public: BTreeSet::new() }
+    }
+
+    /// 真实的跨星 TGF（HXMT OPEN-QUESTIONS 第 39 条）：先到登记表的那台、时刻、星下点与高度，
+    /// 另一台，时间差 t_a − t_b（ms）、星下点与高度。前 7 个是两边各自搜到的，后 2 个是用
+    /// HXMT 的时刻去 GECAM-B 的事例流里找到的（时间差取那簇事例的中位）。第 10 个
+    /// （GBM 触发 2025-05-02 × GECAM-A）只有触发时刻、没有 GBM 的峰值，不能放进来。
+    const CO_DETECTIONS: &[(&str, &str, [f64; 3], &str, f64, [f64; 3])] = &[
+        ("GECAM-B", "2021-08-14T09:54:29.177248Z", [159.0055, 16.8737, 588.6], HXMT, -1.92512, [149.8349, 22.7288, 542.2]),
+        (HXMT, "2024-07-12T06:00:25.956965923Z", [-97.3959, 26.9070, 531.5], "SVOM/GRM", 0.951808, [-97.5663, 20.1098, 624.6]),
+        (HXMT, "2025-01-04T14:07:08.440049946Z", [123.6368, -21.1213, 511.3], "SVOM/GRM", -0.526592, [123.0727, -21.9058, 632.8]),
+        (HXMT, "2025-09-11T13:13:01.581077933Z", [-82.1937, 3.5022, 498.4], "SVOM/GRM", 0.15744, [-85.2211, 14.0246, 616.6]),
+        (HXMT, "2026-03-27T10:50:36.235029995Z", [118.6662, -7.7086, 533.7], "SVOM/GRM", -0.739328, [125.0090, -10.0512, 618.5]),
+        (HXMT, "2026-03-27T12:23:38.503877937Z", [90.1523, -3.2460, 533.9], "SVOM/GRM", -0.062208, [88.5641, -3.2418, 618.1]),
+        (HXMT, "2026-03-30T09:49:24.808105111Z", [98.4738, 7.2827, 533.1], "SVOM/GRM", 0.328192, [103.9650, -2.1188, 619.7]),
+        (HXMT, "2022-02-06T01:34:47.419161Z", [15.9448, -4.9974, 540.0], "GECAM-B", -0.049, [23.3018, -6.1940, 585.3]),
+        (HXMT, "2022-06-13T22:05:14.197322Z", [-74.0240, 23.9734, 540.0], "GECAM-B", -0.4377, [-82.5375, 24.3623, 600.3]),
+    ];
+
+    #[test]
+    fn known_cross_satellite_tgfs_share_one_name() {
+        for (k, (a, peak, place_a, b, dt_ms, place_b)) in CO_DETECTIONS.iter().enumerate() {
+            let peak: DateTime<Utc> = peak.parse().unwrap();
+            let r = registry(vec![at(a, "210101AA", peak, *place_a)]);
+            let peak_b = peak - chrono::TimeDelta::nanoseconds((dt_ms * 1e6) as i64);
+            let p = plan(&r, b, &[event(peak_b, *place_b)], &[], (0, i64::MAX));
+            assert_eq!(p.cross, vec![("210101AA".to_string(), 0)], "pair {k}");
+            assert!(p.new.is_empty() && p.far.is_empty(), "pair {k}");
+            // 错开 20 ms 就不是同一个
+            let shifted = peak_b + chrono::TimeDelta::milliseconds(20);
+            let p = plan(&r, b, &[event(shifted, *place_b)], &[], (0, i64::MAX));
+            assert!(p.cross.is_empty() && p.new.len() == 1, "pair {k} shifted");
+        }
+    }
+
+    #[test]
+    fn a_gamma_ray_burst_seen_from_opposite_sides_is_not_one_tgf() {
+        // GRB 250308A、250704B、260127835：两颗星相距 9000 km 以上，几十毫秒内都有信号
+        for (peak, place_a, dt_ms, place_b) in [
+            ("2025-03-08T18:06:30.671293973Z", [57.6620, -41.8800, 566.6], 0.71936, [168.3777, 27.8535, 622.9]),
+            ("2025-07-04T08:16:27.342054724Z", [10.0703, 42.3982, 504.5], 16.251904, [-157.6707, 29.0237, 617.1]),
+            ("2026-01-27T20:02:32.599795937Z", [-155.2250, 24.3273, 504.9], -7.774976, [28.9331, 4.2132, 619.5]),
+        ] {
+            let peak: DateTime<Utc> = peak.parse().unwrap();
+            let r = registry(vec![at(HXMT, "210101AA", peak, place_a)]);
+            let peak_b = peak - chrono::TimeDelta::nanoseconds((dt_ms * 1e6) as i64);
+            let p = plan(&r, "SVOM/GRM", &[event(peak_b, place_b)], &[], (0, i64::MAX));
+            assert!(p.cross.is_empty());
+            assert_eq!((p.new.len(), p.far.len()), (1, 1));
+            assert!(p.far[0].2 > 9000.0);
+        }
+    }
+
+    #[test]
+    fn two_pulses_seen_by_two_instruments_pair_one_to_one() {
+        let t: DateTime<Utc> = "2026-10-21T09:00:00Z".parse().unwrap();
+        let ms = |k: i64| t + chrono::TimeDelta::microseconds(k);
+        let place = [10.0, 5.0, 540.0];
+        // HXMT 两个脉冲相隔 1.2 ms；GBM 同一处也看到两个，再加一个 HXMT 没有的
+        let r = registry(vec![
+            at(HXMT, "261021AA", ms(0), place),
+            at(HXMT, "261021AB", ms(1200), place),
+        ]);
+        let events = [event(ms(1100), place), event(ms(100), place), event(ms(600), place)];
+        let p = plan(&r, GBM, &events, &[], (0, i64::MAX));
+        let mut cross = p.cross.clone();
+        cross.sort();
+        assert_eq!(cross, vec![("261021AA".to_string(), 1), ("261021AB".to_string(), 0)]);
+        assert_eq!(p.new, vec![("261021AC".to_string(), 2)]);
+    }
+
+    #[test]
+    fn losing_one_of_two_detections_keeps_the_name() {
+        let f = Fixture::new("withdraw");
+        f.run(&f.catalog(HXMT, &[("final", "09:00:00.0")], &[]), "hxmt-v1");
+        f.run(&f.catalog(GBM, &[("final", "09:00:00.0005")], &[]), "gbm-v1");
+        // HXMT 重处理后没有它了，GBM 还有：编号有效，HXMT 的探测撤回；先留给人工确认
+        let gone = f.catalog(HXMT, &[], &[("09:00:00.0", "grb")]);
+        assert!(cmd_name(&gone, &f.dir.join("registry"), "hxmt-v2", Apply::NewOnly));
+        let detections = || load_registry(&f.dir.join("registry")).detections;
+        assert_eq!(detections().len(), 2);
+        f.run(&gone, "hxmt-v2");
+        assert_eq!(status(&f.names(), "261021AA").0, "active");
+        assert_eq!(detections().len(), 1);
+        assert_eq!(detections()[0].instrument, GBM);
+        let history = fs::read_to_string(f.dir.join("registry/history.csv")).unwrap();
+        assert!(history.contains("hxmt-v2,detection,Insight-HXMT/HE,rejected:grb"));
+        // 又出现了：挂回同一个编号
+        f.run(&f.catalog(HXMT, &[("final", "09:00:00.0")], &[]), "hxmt-v3");
+        assert_eq!((f.names().len(), detections().len()), (1, 2));
+        // 两台都没有了才撤销
+        f.run(&f.catalog(HXMT, &[], &[]), "hxmt-v4");
+        f.run(&f.catalog(GBM, &[], &[]), "gbm-v2");
+        assert_eq!(status(&f.names(), "261021AA").0, "retracted");
     }
 
     #[test]
