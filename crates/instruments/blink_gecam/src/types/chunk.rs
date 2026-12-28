@@ -1,5 +1,5 @@
 use blink_core::error::Error;
-use blink_core::types::{Coverage, ExclusionReason, MissionElapsedTime};
+use blink_core::types::{Coverage, ExclusionReason, ExposureSample, MissionElapsedTime};
 use chrono::prelude::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -8,8 +8,12 @@ use crate::io::{CpdFile, EvtFile, PosAttFile};
 use crate::types::event::Event;
 use crate::types::instrument::{Gecam, Satellite};
 
+mod exposure;
+mod features;
 mod from_epoch;
 mod search;
+
+pub use search::SearchEvents;
 
 /// 判为「整段重复」的时间回跳幅度下限（秒），口径与 SVOM/GRM 一致：小于搜索
 /// 窗长的回跳排序即可消化，大于它的说明同一段物理时间被记录了两次，会让窗长
@@ -118,6 +122,10 @@ impl<S: Satellite> blink_core::traits::Chunk for Chunk<S> {
             }
         }
         diagnostics
+    }
+
+    fn exposure_samples(&self, step_seconds: f64) -> Option<Vec<ExposureSample>> {
+        Some(exposure::samples(self, step_seconds))
     }
 
     fn last_modified(epoch: &DateTime<Utc>) -> Result<DateTime<Utc>, Error> {

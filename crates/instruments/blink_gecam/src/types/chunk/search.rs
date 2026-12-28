@@ -11,9 +11,9 @@ use crate::types::instrument::{Gecam, Satellite};
 use crate::types::{Chunk, Event};
 
 /// 搜索本底窗的**全宽**（秒）：`search_new` 实际取候选两侧各 `neighbor / 2`。
-const SEARCH_NEIGHBOR_SECONDS: f64 = 1.0;
+pub(super) const SEARCH_NEIGHBOR_SECONDS: f64 = 1.0;
 /// 搜索空窗的**全宽**（秒）：候选两侧各 `hollow / 2` 从本底里挖掉。
-const SEARCH_HOLLOW_MILLISECONDS: f64 = 10.0;
+pub(super) const SEARCH_HOLLOW_MILLISECONDS: f64 = 10.0;
 
 /// 审计统计（`cpd_counts`、`detector_counts`）用的基线窗**半宽**（秒）。
 ///
@@ -39,37 +39,63 @@ const SEARCH_HOLLOW_MILLISECONDS: f64 = 10.0;
 /// 的候选表前后不可比。
 const CPD_BASELINE_SECONDS: f64 = 1.0;
 
+/// 搜索用的事例流，以及成流途中丢掉、并掉的条数。
+pub struct SearchEvents<S: Satellite> {
+    /// 时间有序
+    pub events: Vec<Event<S>>,
+    /// 准入之后、落在 GTI 之外的事例数
+    pub outside_gti: usize,
+    /// 双增益重复记录里被并掉的条数
+    pub merged_gain_duplicates: usize,
+}
+
+impl<S: Satellite> Chunk<S> {
+    /// 搜索所用的事例流：准入、GTI 过滤、排序、双增益去重。候选复核（`blink vet`）
+    /// 用的也是这一条，两边的窗内计数才对得上。
+    pub fn search_events(&self) -> SearchEvents<S> {
+        // 事例准入见 `ChannelWindow::admits`；再按 GTI 过滤。
+        //
+        // **准入的道号窗是逐文件的，不是编译期常量**：归档里有两把能量梯，同一个
+        // 道号在它们上面差一倍能量（GECAM-C 2022-08-03 .. 10-15 是 896 道版，
+        // 40 keV 落在 ch109 而不是 ch54）。窗从该小时自己的 EBOUNDS 现算。
+        //
+        // 分子分母必须是同一份 GTI。SVOM/GRM 上只在分母上用 GTI，事例流照单全收，
+        // 结果是一直在搜 L1B 判为坏时段的数据：数据缺口两端各留着半秒事例，它们
+        // 的本底窗有一半落在空区，均值被压低，普通计数就显得极显著——那批「1 Hz
+        // 假信号」和「高本底假信号」就是这么来的。GECAM 的 GTI 缺口更多更长
+        // （一小时常被切成一到四段），同样的坑只会更深。
+        let mut n_outside_gti = 0usize;
+        let channels = self.evt_file.channels();
+        let mut events = (&self.evt_file)
+            .into_iter()
+            .filter(|event| channels.admits(event))
+            .filter(|event| {
+                let inside = self.evt_file.gti_contains(event.time().met());
+                if !inside {
+                    n_outside_gti += 1;
+                }
+                inside
+            })
+            .collect::<Vec<_>>();
+        // 各路内部会有几处量化步级别的时间抖动，k 路归并把它原样传了出来，而
+        // `search_new` 假定输入有序。幅度大到有害的回跳已在 `exclusion` 挡掉，
+        // 剩下的排一下就干净了——数组本来就基本有序，代价很低。
+        events.sort();
+        let n_merged = dedupe_gain_pairs(&mut events);
+        SearchEvents {
+            events,
+            outside_gti: n_outside_gti,
+            merged_gain_duplicates: n_merged,
+        }
+    }
+}
+
 pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
-    // 事例准入见 `ChannelWindow::admits`；再按 GTI 过滤。
-    //
-    // **准入的道号窗是逐文件的，不是编译期常量**：归档里有两把能量梯，同一个
-    // 道号在它们上面差一倍能量（GECAM-C 2022-08-03 .. 10-15 是 896 道版，
-    // 40 keV 落在 ch109 而不是 ch54）。窗从该小时自己的 EBOUNDS 现算。
-    //
-    // 分子分母必须是同一份 GTI。SVOM/GRM 上只在分母上用 GTI，事例流照单全收，
-    // 结果是一直在搜 L1B 判为坏时段的数据：数据缺口两端各留着半秒事例，它们
-    // 的本底窗有一半落在空区，均值被压低，普通计数就显得极显著——那批「1 Hz
-    // 假信号」和「高本底假信号」就是这么来的。GECAM 的 GTI 缺口更多更长
-    // （一小时常被切成一到四段），同样的坑只会更深。
-    let mut n_outside_gti = 0usize;
-    let channels = chunk.evt_file.channels();
-    let mut events = chunk
-        .evt_file
-        .into_iter()
-        .filter(|event| channels.admits(event))
-        .filter(|event| {
-            let inside = chunk.evt_file.gti_contains(event.time().met());
-            if !inside {
-                n_outside_gti += 1;
-            }
-            inside
-        })
-        .collect::<Vec<_>>();
-    // 各路内部会有几处量化步级别的时间抖动，k 路归并把它原样传了出来，而
-    // `search_new` 假定输入有序。幅度大到有害的回跳已在 `exclusion` 挡掉，
-    // 剩下的排一下就干净了——数组本来就基本有序，代价很低。
-    events.sort();
-    let n_merged = dedupe_gain_pairs(&mut events);
+    let SearchEvents {
+        events,
+        outside_gti: n_outside_gti,
+        merged_gain_duplicates: n_merged,
+    } = chunk.search_events();
 
     let gti: Vec<[MissionElapsedTime<Gecam<S>>; 2]> = chunk
         .evt_file

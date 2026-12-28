@@ -31,6 +31,19 @@ pub trait Satellite:
     const GRD_SUBDIR: &'static str;
     const CPD_SUBDIR: &'static str;
     const POSATT_SUBDIR: &'static str;
+    /// GRD 按读出板分的组，下标即组号，元素是探头号（`EVENTS%02d` 的号）。
+    ///
+    /// 分组是从数据里认出来的：停机时整块板的探头一起变成空壳表。A/B 的 6,460 个
+    /// B 星小时与 3,927 个 A 星小时里，部分空壳的形态全部是下面这五组的并集；C 星
+    /// 是前六路与后六路两组。见 OPEN-QUESTIONS 第 44 条。
+    const READOUT_BOARDS: &'static [&'static [u8]];
+
+    /// 探头所在的读出板；不在表里的探头号返回 `None`。
+    fn readout_board(detector_id: u8) -> Option<usize> {
+        Self::READOUT_BOARDS
+            .iter()
+            .position(|board| board.contains(&detector_id))
+    }
 }
 
 /// A/B 共用的归档根。`GECAM_ARCHIVE` 可覆盖，为的是能拿一小时的样本文件在
@@ -77,11 +90,20 @@ macro_rules! satellite {
         const GRD_SUBDIR: &'static str = "GRD_evt";
         const CPD_SUBDIR: &'static str = "CPD_evt";
         const POSATT_SUBDIR: &'static str = "posatt";
+        const READOUT_BOARDS: &'static [&'static [u8]] = &[
+            &[1, 9, 11, 14, 16],
+            &[2, 6, 13, 20, 25],
+            &[3, 7, 12, 18, 23],
+            &[4, 15, 17, 19, 22],
+            &[5, 8, 10, 21, 24],
+        ];
     };
     (@subdirs (upper)) => {
         const GRD_SUBDIR: &'static str = "GRD_EVT";
         const CPD_SUBDIR: &'static str = "CPD_EVT";
         const POSATT_SUBDIR: &'static str = "POSATT";
+        const READOUT_BOARDS: &'static [&'static [u8]] =
+            &[&[1, 2, 3, 4, 5, 6], &[7, 8, 9, 10, 11, 12]];
     };
 }
 
@@ -180,6 +202,17 @@ mod tests {
         );
         assert_eq!(SatB::GRD_SUBDIR, "GRD_evt");
         assert_eq!(SatC::GRD_SUBDIR, "GRD_EVT");
+    }
+
+    #[test]
+    fn every_detector_sits_on_exactly_one_readout_board() {
+        for (boards, detectors) in [(SatB::READOUT_BOARDS, 25u8), (SatC::READOUT_BOARDS, 12)] {
+            let mut ids: Vec<u8> = boards.iter().flat_map(|b| b.iter().copied()).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, (1..=detectors).collect::<Vec<_>>());
+        }
+        assert_eq!(SatA::readout_board(24), Some(4));
+        assert_eq!(SatC::readout_board(13), None);
     }
 
     #[test]
