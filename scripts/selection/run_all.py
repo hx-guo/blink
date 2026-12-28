@@ -14,6 +14,7 @@ CFG = {
     'hxmt': dict(pool='hxmt_v9', fa_max=20., dur=[60 * U, 150 * U, 400 * U], lat=LAT, live=6.27, sig=(1e-12, 1e-6), bg=(5, 20)),
     'gbm': dict(pool='gbm2016_pv', fa_max=20., dur=[150 * U, 400 * U], lat=LAT[:1], live=3.09, sig=(0, 1e-8), bg=(5, 20)),
     'gbm_nopair': dict(pool='gbm2016', fa_max=20., dur=[150 * U, 400 * U], lat=LAT[:1], live=3.09, sig=(0, 1e-8), bg=(5, 20)),
+    'gbm_full': dict(pool='gbm_full', fa_max=20., dur=[150 * U, 400 * U], lat=LAT[:1], live=np.nan, sig=(0, 1e-8), bg=(5, 20)),
     'svom': dict(pool='svom_v10', fa_max=700., dur=[150 * U, 400 * U], lat=LAT, live=1.9395, sig=(0, 1e-6), bg=(100, 700)),
     'svom_v9a': dict(pool='svom_v9a', fa_max=700., dur=[150 * U, 400 * U], lat=LAT, live=1.697, sig=(0, 1e-6), bg=(100, 700)),
     # Not a valid calibration (see selection.md): the result moves with fa_max; these settings were chosen by
@@ -99,7 +100,7 @@ def gate_for(p, X):
 def main(pools, out, *only):
     os.makedirs(out, exist_ok=True)
     rng, cal = np.random.default_rng(2612), {}
-    for name in only or CFG:
+    for name in only or [k for k in CFG if k != 'gbm_full']:     # gbm_full: gbm_check.py
         c, d = load(pools, name)
         C = cal[name] = calibrate(c, d)
         L, fa, cov = Lightning(c, d), d['fa'], d['cover']

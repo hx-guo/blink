@@ -2,6 +2,7 @@
 
     python extract_pools.py hxmt  POOL_CSV GRB_REMOVED_CSV OUT.npz
     python extract_pools.py tgfs  TGFS_JSON OUT.npz [VETO_LIST | VET_CSV]     (blink wwlln output: GBM, SVOM)
+    python extract_pools.py flat  POOL_CSV OUT.npz                  (start,fa,count,dur_s,mean,lat,lon,assoc,coinc,cover,train,z,burst,pair,gap)
     python extract_pools.py acd   TGFS_JSON OUT.npy                 (HXMT anticoincidence counts, for checks.py)
     (GECAM: extract_gecam.py)
 
@@ -66,6 +67,15 @@ def main():
                          l.get('coincidence_probability') or 0.0, bool(l.get('in_coverage', True)),
                          bool(x['train']['is_train']) or s['start'] in veto or burst))
         save(sys.argv[3], rows, **({'z': np.array(zs)[:, 0], 'train': np.array(zs)[:, 1] > 0} if z else {}))
+    elif kind == 'flat':
+        # every candidate flagged, none removed upstream; no Z (gap in the background): out as well
+        R = sorted(csv.DictReader(open(sys.argv[2])), key=lambda r: unix(r['start']))
+        f = {k: np.array([r[k] == '1' for r in R]) for k in ('train', 'burst', 'pair', 'gap')}
+        f['noz'] = np.array([r['z'] in ('', 'nan') for r in R])
+        print({k: int(v.sum()) for k, v in f.items()})
+        veto = np.any(list(f.values()), axis=0)
+        save(sys.argv[3], [(unix(r['start']), *(float(r[k]) for k in ('fa', 'count', 'dur_s', 'mean', 'lat', 'lon')), r['assoc'] == '1',
+                            float(r['coinc'] or 0), r['cover'] == '1', v) for r, v in zip(R, veto)], **f)
     elif kind == 'acd':
         # n, n_acd, n_acd_multi, n_bg, n_acd_bg of every candidate, in file order (the file is too big for json.load here)
         rx = re.compile(rb'"acd": \{"n": (\d+), "n_acd": (\d+), "n_acd_multi": (\d+), "n_bg": (\d+), "n_acd_bg": (\d+)')
