@@ -70,6 +70,9 @@ def main():
     elif kind == 'flat':
         # every candidate flagged, none removed upstream; no Z (gap in the background): out as well
         R = sorted(csv.DictReader(open(sys.argv[2])), key=lambda r: unix(r['start']))
+        bad = sum(r.get('vetted', '1') != '1' or any(r[k] not in ('0', '1') for k in ('train', 'burst', 'pair', 'gap', 'assoc', 'cover')) for r in R)
+        if bad:
+            sys.exit(f'{bad} of {len(R)} rows not vetted or with an empty flag')
         f = {k: np.array([r[k] == '1' for r in R]) for k in ('train', 'burst', 'pair', 'gap')}
         f['noz'] = np.array([r['z'] in ('', 'nan') for r in R])
         print({k: int(v.sum()) for k, v in f.items()})
