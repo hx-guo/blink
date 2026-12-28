@@ -1,0 +1,11 @@
+# Purity calibration (p_tgf, far)
+
+Method and results: docs/status-2612/selection.md (main checkout).
+
+1. `extract_pools.py`, `gbm_pair_flag.py`, `extract_gecam.py`: candidate pools to npz
+2. `run_all.py POOL_DIR OUT_DIR [instrument ...]`: fits, lightning tests, selection options, `calibration.json`
+3. `checks.py POOL_DIR SHUFFLE_DIR`: splits, anticoincidence, 2025-26, solar time, shuffled streams
+4. `figures.py OUT_DIR FIG_DIR`
+
+`purity.py` is the library: `Calibration(fa, dur, lat, fa_max, dur_edges, lat_edges)`, then `.p()`,
+`.fa_gate(P0)`, `.background(P0)`. Needs numpy and matplotlib. `fa` must come from P(X >= k).
