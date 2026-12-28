@@ -131,6 +131,10 @@ impl blink_core::traits::Chunk for Chunk {
         Some(self.exposure_samples_impl(step_seconds))
     }
 
+    fn search_events(&self) -> Option<Vec<Event>> {
+        Some(self.live_events())
+    }
+
     fn last_modified(epoch: &DateTime<Utc>) -> Result<DateTime<Utc>, Error> {
         let filenames = [
             find_att_by_time(epoch),
