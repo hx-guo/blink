@@ -135,9 +135,10 @@ def main() -> int:
                 label=f"{e['label']} " + rf"$\times${sc:.2f}", zorder=3)
     if eng_t is not None:
         ebm = ((eng_t >= b[0]) & (eng_t < b[1])) | ((eng_t >= b[2]) & (eng_t < b[3]))
-        net_eng = eng_rate - np.mean(eng_rate[ebm])
+        # linear background on the same windows as the other curves (as in the caption)
+        net_eng = eng_rate - np.polyval(np.polyfit(eng_t[ebm], eng_rate[ebm], 1), eng_t)
         ax.step(eng_t, net_eng, where="post", color=ENG_C, lw=1.1,
-                label=r"engineering $\widehat{S}_{\rm rec}^{\rm eng}$"
+                label="engineering prediction"
                       " (1 Hz, 18-det sum)", zorder=3)
         evis = (eng_t >= xl[0]) & (eng_t < xl[1])
         ymax = max(ymax, net_eng[evis].max())

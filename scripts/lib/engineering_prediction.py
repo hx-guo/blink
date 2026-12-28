@@ -54,14 +54,31 @@ def _c25_baseline(det_global, mlat_abs, t_years):
     return A * g * (1.0 - p["amp0"] * g * st) + p["c0"]
 
 
+LARGE_TO_PHO = 0.3   # fixed L/P used to predict the number of 10-bit Large wraps
+
+
 def _unwrap_large(pho, large):
-    """Self-calibrating 10-bit Large unwrap.
-    Same recipe as per_burst_eng_ratio.py.
+    """10-bit Large unwrap with a fixed L/P ratio.
+
+    n_wraps = round((0.3 * PHO - Large_obs) / 1024), clipped at 0.  The
+    background L/P is ~0.4 (0.38-0.47 per detector) and burst emission has a
+    lower L/P, so 0.3 lies between the two; since each wrap is 1024 counts,
+    the prediction only has to land within 512 of the true Large.
+
+    The ratio used to be self-calibrated per window (mean L/P of frames with
+    200 < PHO < 2500 and Large < 900, 0.3 if fewer than 20).  That mean is
+    dominated by background frames (~0.4) and added one wrap too many at bright
+    burst peaks (GRB 260226A), and in GRB 250919A det 13 the selected frames
+    had already wrapped (ratio 0.045, one wrap too few).  Over T0-35..+135 s of
+    both bursts the fixed 0.3 gives the same wrap count in every detector-frame
+    as a two-component form (background ratio on the background part of PHO,
+    0.2 on the excess).  It is not universally safe: outside the bursts, 48 of
+    ~117,000 detector-frames in those two observations (isolated spikes with
+    PHO 2,100-12,400 against a typical ~1,000) differ by one wrap from the
+    background-ratio unwrap.
     """
     pho = pho.astype(float); large = large.astype(float)
-    low = (pho > 200) & (pho < 2500) & (large < 900)
-    r = (large[low] / pho[low]).mean() if low.sum() >= 20 else 0.3
-    predicted = r * pho
+    predicted = LARGE_TO_PHO * pho
     n_wraps = np.maximum(np.round((predicted - large) / 1024.).astype(int), 0)
     return large + n_wraps * 1024.0
 

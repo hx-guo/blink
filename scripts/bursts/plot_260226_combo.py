@@ -142,7 +142,7 @@ def main() -> int:
             zorder=5)
     if eng_t is not None:
         ax.step(eng_t, net_eng, where="post", color="#2e8b57", lw=1.1,
-                label=r"engineering $\widehat{S}_{\rm rec}^{\rm eng}$"
+                label="engineering prediction"
                       " (1 Hz, 18-det sum)", zorder=6)
     ax.axhline(0, color="gray", lw=0.5)
     vis = (x >= XLIM[0]) & (x <= XLIM[1])
@@ -206,7 +206,7 @@ def main() -> int:
         ax.yaxis.set_major_locator(MaxNLocator(nbins=5, prune="both"))
     axes[-1].set_xlim(*XLIM)
     axes[-1].set_xlabel(
-        "time since trigger (s)   "
+        "time since HXMT $T_0$ (s)   "
         rf"[$T_0$ = {HXMT_TRIGGER_UTC_LABEL} UTC]")
     fig.subplots_adjust(left=0.068, right=0.988, top=0.99, bottom=0.062)
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
