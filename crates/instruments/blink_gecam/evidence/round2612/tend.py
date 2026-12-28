@@ -10,10 +10,12 @@ MEM = json.load(open("mem.json")) if os.path.exists("mem.json") else dict(PLACES
 run = lambda *a: subprocess.run([HEP + a[0], *a[1:]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True).stdout
 q = run("hep_q", "-u", "guohx")
 if "jobs;" not in q: sys.exit("hep_q output incomplete, nothing done")
-mine = set(open("jobids.txt").read().split()); jobs = []   # id, state, script, args
+mine = set(open("jobids.txt").read().split()); jobs = []; lost = []   # id, state, script, args
 for l in q.splitlines():
     w = l.split()
     if w and w[0].split(".")[0] in mine: k = next(i for i, x in enumerate(w) if x.endswith(".sh")); jobs.append((w[0].split(".")[0], w[5], os.path.basename(w[k]), w[k+1:]))
+lost = [l for l in q.splitlines() if R in l and l.split()[0].split(".")[0] not in mine]
+if lost: print("jobs of this line missing from jobids.txt, added:", *lost, sep="\n"); open("jobids.txt", "a").writelines(l.split()[0].split(".")[0] + "\n" for l in lost); sys.exit("run again")
 for j in [j for j in jobs if j[1] == "H"]:
     print("held:", j)
     if DRY: continue
@@ -87,11 +89,15 @@ while todo and len(jobs) < CAP:
     todo.pop(0)
     if not DRY: open("todo.txt", "w").writelines(l + "\n" for l in todo)
 n = int(open("serial").read()) if os.path.exists("serial") else 20
+def serial():   # on disk before the job exists: a tag must never be used twice
+    global n
+    n += 1
+    if not DRY: open("serial", "w").write(str(n))
 ok = True
 if not patching:
     for c in "smx":
         if miss[c] and len(jobs) < CAP and ok:
-            n += 1; f = R + "patch_run_%s%d.txt" % (c, n)
+            serial(); f = R + "patch_run_%s%d.txt" % (c, n)
             if not DRY: open(f, "w").writelines(miss[c])
             ok = submit({"s": 10000, "m": 22000, "x": 41000}[c], 1, "p%s%d" % (c, n), "patch_hours.sh", [BIN, f, "0", "1", "%s%d" % (c, n)])
 count = lambda g: sum(j[2].startswith("worker") and j[3][-1][0] == g for j in jobs)
@@ -99,8 +105,7 @@ while len(jobs) < CAP and ok:
     free = {g: len([k for k in left[g] if k not in busy]) for g in left}
     G = [g for g in left if free[g] > count(g) - len([1 for j in jobs if j[2] == "worker.sh" and j[3][-1][0] == g]) and not (g == "x" and x_old)]
     if not G: break
-    g = max(G, key=lambda g: free[g] * HOURS[g] / (count(g) + 1)); n += 1
+    g = max(G, key=lambda g: free[g] * HOURS[g] / (count(g) + 1)); serial()
     ok = submit(MEM[g], 1, "w_%s%d" % (g, n), "worker3.sh", [BIN, R + "tasks_%s.txt" % g, "%s%d" % (g, n)])
-if not DRY: open("serial", "w").write(str(n))
 print("jobs", len(jobs), collections.Counter(j[2] + ":" + j[3][-1][0] if j[2].startswith("worker") else j[2] for j in jobs), "todo", len(todo), "files", sum(len(f) + len(d) for _, d, f in os.walk(".")))
 if not n_left and not any(miss.values()) and not patching: print("ALL DONE: go on with final.sh")
