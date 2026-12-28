@@ -6,7 +6,7 @@
 弧长是偶极近似，与 grid_footpoints.py 的对照见 OPEN-QUESTIONS 未决项 27。
 
 用法:
-    python3 scripts/grid_footpoints_aacgm.py <features.csv> <tgfs_*.json ...> -o <CSV>
+    python3 scripts/grid/grid_footpoints_aacgm.py <features.csv> <tgfs_*.json ...> -o <CSV>
 """
 import argparse, csv, json
 from datetime import datetime

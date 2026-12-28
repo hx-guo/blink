@@ -9,7 +9,7 @@
 输出每个候选的 L、是否在多边形内、旧分类（5000/秒）与新分类，打印两种划分的列联表。
 
 用法:
-    python3 scripts/grid_position_mask.py <set_dir> -o <CSV>
+    python3 scripts/grid/grid_position_mask.py <set_dir> -o <CSV>
     （set_dir 里要有 features_sig.csv、t90.csv、tgfs_grid0*.json，即 set_v19 的布局）
 """
 import argparse, csv, glob, json, os, sys
@@ -19,7 +19,7 @@ import numpy as np
 import aacgmv2
 from matplotlib.path import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "talks"))
 from plot_grid_talk import load  # noqa: E402
 
 # GDT gdt-fermi src/gdt/missions/fermi/gbm/saa.py, GbmSaaPolygon5

@@ -2,10 +2,12 @@ use blink_algorithms::detector_share::{MAX_DETECTOR_FRACTION, max_detector_fract
 use blink_algorithms::snapshot_stepping::{SearchConfig, search_new};
 use blink_core::traits::Event as _;
 use blink_core::types::{MissionElapsedTime, Signal};
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use uom::si::f64::*;
 
 use super::Chunk;
+use crate::io::PassFile;
 use crate::io::posatt::{attitude_trajectory, interpolate_sampled, position_trajectory};
 use crate::types::Event;
 use crate::types::instrument::{Grid, Satellite};
@@ -76,8 +78,8 @@ const TICK_S: f64 = 1.0 / 4_194_304.0;
 /// 脉冲一发让四路在同一个时戳上各记一个约 150–190 keV 的事例（PI 24–30，按 EBOUNDS 换算），按固定周期重复，每天在固定的
 /// UTC 时段开一段（03B 20/23 个脉冲显著候选在 05:01–07:23），占 3–5% 的过境。03B 1 kHz，一个
 /// 1 ms 窗装得下两发 = 8 个计数 = `min_number`，脉冲自己就能凑出"暴发"；共帧三星 500 Hz，一窗
-/// 最多一发。**删事例而不是否决候选**：脉冲开着时天空照样在被观测，删掉脉冲后这段照常搜，
-/// 也就不存在"候选被砍了、曝光却还算着"的账。
+/// 最多一发。脉冲整秒开着的时段从活时间里挖掉、不搜索（v20 起，见 [`pulser_seconds`]）；这里
+/// 删的是开关机边缘不满一秒的零头。
 ///
 /// 周期：03B 按脉冲序号线性回归 4194.7672 tick = 1.000110 ms（2022-03-19；2022-05、2023-08、
 /// 2023-11 的脉冲窗相邻簇落在梳齿上的占比 0.995–0.998）；共帧三星 8388/8389 tick
@@ -152,8 +154,25 @@ fn has_dead_gap<S: Satellite>(events: &[Event<S>], from: f64, to: f64, cs: f64, 
 /// 三四路同戳簇偶然对上梳齿的机会约 0.7%；两侧同时对上约 5e-5。天然穿星粒子约每秒一次，
 /// 落在 ±1.5 tick 梳齿上的机会约 4e-4，而且同样要两侧都有脉冲才会被删。
 fn remove_pulser<S: Satellite>(events: &mut Vec<Event<S>>) -> usize {
+    let mut drop = vec![false; events.len()];
+    let mut removed = 0;
+    for (_, a, b) in pulser_clusters(events) {
+        drop[a..b].iter_mut().for_each(|d| *d = true);
+        removed += b - a;
+    }
+    if removed > 0 {
+        let mut k = 0;
+        events.retain(|_| {
+            k += 1;
+            !drop[k - 1]
+        });
+    }
+    removed
+}
+
+/// 落在脉冲梳齿上的同戳簇：(tick, 起, 止)，按时间排好。判据见 [`remove_pulser`]。
+fn pulser_clusters<S: Satellite>(events: &[Event<S>]) -> Vec<(f64, usize, usize)> {
     let period = pulser_period_ticks::<S>();
-    // 同戳簇：(tick, 起, 止)
     let mut clusters: Vec<(f64, usize, usize)> = Vec::new();
     let mut i = 0;
     while i < events.len() {
@@ -171,31 +190,74 @@ fn remove_pulser<S: Satellite>(events: &mut Vec<Event<S>>) -> usize {
         (1.0..=PULSER_MAX_HARMONIC).contains(&k) && (d - k * period).abs() <= PULSER_TOLERANCE_TICKS
     };
     let reach = PULSER_MAX_HARMONIC * period + PULSER_TOLERANCE_TICKS;
-    let mut drop = vec![false; events.len()];
-    let mut removed = 0;
-    for (c, &(tick, a, b)) in clusters.iter().enumerate() {
-        let before = clusters[..c]
-            .iter()
-            .rev()
-            .take_while(|x| tick - x.0 <= reach)
-            .any(|x| on_comb(tick - x.0));
-        let after = clusters[c + 1..]
-            .iter()
-            .take_while(|x| x.0 - tick <= reach)
-            .any(|x| on_comb(x.0 - tick));
-        if before && after {
-            drop[a..b].iter_mut().for_each(|d| *d = true);
-            removed += b - a;
+    clusters
+        .iter()
+        .enumerate()
+        .filter(|(c, (tick, _, _))| {
+            let before = clusters[..*c]
+                .iter()
+                .rev()
+                .take_while(|x| tick - x.0 <= reach)
+                .any(|x| on_comb(tick - x.0));
+            let after = clusters[c + 1..]
+                .iter()
+                .take_while(|x| x.0 - tick <= reach)
+                .any(|x| on_comb(x.0 - tick));
+            before && after
+        })
+        .map(|(_, x)| *x)
+        .collect()
+}
+
+/// 一秒里至少这么多个梳齿簇，就算标定脉冲开着。
+///
+/// 03B 的 10 s 格里梳齿簇率两头分开：要么 0，要么每秒 200 以上（全归档 73 万格里 10–200 之间
+/// 只有 33 格，是开关机的边缘）；共帧三星脉冲开着时约 180–240。
+const PULSER_ON_PER_SECOND: usize = 50;
+
+/// 标定脉冲开着的整秒 `[s, s + 1)`，相邻的并成一段。这些时段不搜索，也不计曝光。
+///
+/// v17 起脉冲事例在搜索前按时戳删掉，时段照搜。删不干净：03B 脉冲开着时，删掉 ≥ 3 路同戳簇
+/// 以后准入计数率仍有 1766 c/s（平时 396），二重同戳 133 对/秒（平时 5.9）——一发脉冲里低于
+/// 能阈或正处在死时间的路数多了，剩下的就不足三路。剩下的计数仍按 1 ms 重复，已在 v19 里造出
+/// 两个显著候选（2022-03-12T07:08:07、2022-09-28T07:25:39）。脉冲时段占 03B 活时间的 0.47%，
+/// 是仪器在标定，不是在观测。见 `OPEN-QUESTIONS.md` 未决项 28。
+pub(super) fn pulser_seconds<S: Satellite>(pass: &PassFile) -> Vec<[f64; 2]> {
+    if S::COINCIDENCE_TICKS > 0 {
+        // 11B/14B 抽查的四路符合簇没有固定周期，未见脉冲
+        return Vec::new();
+    }
+    let mut events: Vec<Event<S>> = pass.events::<S>().filter(|e| e.keep()).collect();
+    events.sort();
+    let mut counts: BTreeMap<i64, usize> = BTreeMap::new();
+    for (tick, _, _) in pulser_clusters(&events) {
+        *counts.entry((tick * TICK_S).floor() as i64).or_default() += 1;
+    }
+    let mut spans: Vec<[f64; 2]> = Vec::new();
+    for (second, _) in counts
+        .into_iter()
+        .filter(|(_, n)| *n >= PULSER_ON_PER_SECOND)
+    {
+        let (a, b) = (second as f64, (second + 1) as f64);
+        match spans.last_mut() {
+            Some(last) if last[1] == a => last[1] = b,
+            _ => spans.push([a, b]),
         }
     }
-    if removed > 0 {
-        let mut k = 0;
-        events.retain(|_| {
-            k += 1;
-            !drop[k - 1]
-        });
+    spans
+}
+
+/// 从活时间段里挖掉 `holes`（都已排序、互不重叠）。
+pub(super) fn cut(segments: Vec<[f64; 2]>, holes: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut left = segments;
+    for hole in holes {
+        left = left
+            .into_iter()
+            .flat_map(|[a, b]| [[a, b.min(hole[0])], [a.max(hole[1]), b]])
+            .filter(|[a, b]| b > a)
+            .collect();
     }
-    removed
+    left
 }
 
 /// 删掉同一时戳上 ≥ 3 个事例的簇（GRID-03B 的带电粒子与标定脉冲），返回删掉的事例数。
@@ -225,6 +287,75 @@ fn remove_particle_clusters<S: Satellite>(events: &mut Vec<Event<S>>) -> usize {
     removed
 }
 
+/// 判一个 ≥ 3 路符合簇是不是穿越时，两侧各看这么宽（tick）：约 ±100 µs，一个 TGF 的尺度。
+const NEIGHBOURHOOD_TICKS: i64 = 419;
+/// 簇是邻近光子偶然凑成的概率高于这个值就不删，见 `remove_coincidences`。
+const CHANCE_CLUSTER: f64 = 1e-3;
+
+/// 删掉四路各自打时戳的星（GRID-11B/14B）上的带电粒子：时戳相隔不超过
+/// `S::COINCIDENCE_TICKS` 首尾相接、合起来 ≥ 3 路的簇。返回删掉的事例数。
+///
+/// 与 [`remove_particle_clusters`] 是同一条判据，差别有二：
+///
+/// - 一次穿越在四路上散布 0–3 个栅格，不再落在同一个时戳上；
+/// - 用**全部触发**（含低于 30 keV、溢出道、没有能量标定的一路）找簇，之后才做事例准入。
+///   粒子在某一路只留一点能量或打到溢出，照样是同一次穿越。
+///
+/// 窗口宽到 0.7 µs 之后，很亮的暴发自己也会偶然凑出三路符合。所以每个簇先问一句：以两侧
+/// ±100 µs 里**不属于任何 ≥ 3 路簇**的事例数估计的计数率，凑出这样一簇的概率
+/// `P(≥ 2 | μ)`、`μ = 率 × 2 × 窗` 是否小于 [`CHANCE_CLUSTER`]。邻近有 ≤ 6 个独立事例时删，
+/// 更多时留给搜索去判。安静本底（几百 c/s）里 ±100 µs 内平均 0.1 个事例，粒子全删；簇射里
+/// 接连几簇都是 ≥ 3 路，不计入邻近事例，也全删。
+fn remove_coincidences<S: Satellite>(events: &mut Vec<Event<S>>) -> usize {
+    let ticks: Vec<i64> = events
+        .iter()
+        .map(|e| (e.time().met() / TICK_S).round() as i64)
+        .collect();
+    let mut clusters: Vec<(usize, usize)> = Vec::new();
+    let mut in_cluster = vec![false; events.len()];
+    let mut i = 0;
+    while i < events.len() {
+        let mut j = i + 1;
+        let mut hit = 1u8 << events[i].detector;
+        while j < events.len() && ticks[j] - ticks[j - 1] <= S::COINCIDENCE_TICKS {
+            hit |= 1 << events[j].detector;
+            j += 1;
+        }
+        if hit.count_ones() as usize >= TRIPLE {
+            clusters.push((i, j));
+            in_cluster[i..j].iter_mut().for_each(|c| *c = true);
+        }
+        i = j;
+    }
+    // 不属于任何簇的事例数的前缀和
+    let mut singles = Vec::with_capacity(events.len() + 1);
+    singles.push(0usize);
+    for c in &in_cluster {
+        singles.push(singles[singles.len() - 1] + usize::from(!c));
+    }
+    let mut keep = vec![true; events.len()];
+    let mut removed = 0;
+    for (a, b) in clusters {
+        let lo = ticks.partition_point(|t| *t < ticks[a] - NEIGHBOURHOOD_TICKS);
+        let hi = ticks.partition_point(|t| *t <= ticks[b - 1] + NEIGHBOURHOOD_TICKS);
+        let neighbours = (singles[hi] - singles[lo]) as f64;
+        let mu = neighbours * S::COINCIDENCE_TICKS as f64 / NEIGHBOURHOOD_TICKS as f64;
+        let chance = -(-mu).exp_m1() - mu * (-mu).exp();
+        if chance < CHANCE_CLUSTER {
+            keep[a..b].iter_mut().for_each(|k| *k = false);
+            removed += b - a;
+        }
+    }
+    if removed > 0 {
+        let mut k = 0;
+        events.retain(|_| {
+            k += 1;
+            keep[k - 1]
+        });
+    }
+    removed
+}
+
 pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
     let gti: Vec<[MissionElapsedTime<Grid<S>>; 2]> = chunk
         .gti
@@ -241,7 +372,8 @@ pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
         .passes
         .iter()
         .flat_map(|p| p.events::<S>())
-        .filter(|e| e.keep())
+        // 时戳有散布的星要用全部触发找符合，准入推迟到删完粒子之后
+        .filter(|e| S::COINCIDENCE_TICKS > 0 || e.keep())
         .filter(|e| {
             let ok = inside(e.time().met());
             if !ok {
@@ -251,9 +383,13 @@ pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
         })
         .collect();
     events.sort();
-    // 03B：同一时戳 ≥ 3 路 = 粒子或标定脉冲，一并删掉；共帧星同戳是读出结构，只按梳齿删脉冲
+    // 独立读出的星：≥ 3 路符合 = 粒子或标定脉冲，一并删掉；共帧星同戳是读出结构，只按梳齿删脉冲
     let (n_particle, n_pulser) = if S::SHARED_FRAME {
         (0, remove_pulser(&mut events))
+    } else if S::COINCIDENCE_TICKS > 0 {
+        let removed = remove_coincidences(&mut events);
+        events.retain(|e| e.keep());
+        (removed, 0)
     } else {
         (remove_particle_clusters(&mut events), 0)
     };
@@ -383,7 +519,7 @@ pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::Sat03B;
+    use crate::types::{Sat03B, Sat11B};
 
     fn at(times: &[f64]) -> Vec<Event<Sat03B>> {
         times
@@ -469,6 +605,19 @@ mod tests {
         assert_eq!(n0, pulses * 4 + 200);
         assert_eq!(removed, (pulses - 2) * 4);
         assert_eq!(events.len(), 200 + 8);
+    }
+
+    #[test]
+    fn pulser_time_is_cut_out_of_the_live_time() {
+        assert_eq!(
+            cut(
+                vec![[0.0, 100.0], [200.0, 300.0]],
+                &[[50.0, 60.0], [190.0, 210.0], [290.0, 400.0]]
+            ),
+            vec![[0.0, 50.0], [60.0, 100.0], [210.0, 290.0]]
+        );
+        assert_eq!(cut(vec![[0.0, 10.0]], &[]), vec![[0.0, 10.0]]);
+        assert!(cut(vec![[5.0, 6.0]], &[[0.0, 10.0]]).is_empty());
     }
 
     #[test]
@@ -580,6 +729,65 @@ mod tests {
         assert!(crate::types::Sat02::SHARED_FRAME);
         assert!(crate::types::Sat04::SHARED_FRAME);
         assert!(crate::types::Sat07::SHARED_FRAME);
+    }
+
+    fn on_11b(ticks_and_detectors: &[(i64, u8)]) -> Vec<Event<Sat11B>> {
+        ticks_and_detectors
+            .iter()
+            .map(|(t, d)| Event {
+                time: MissionElapsedTime::new((419_430_400 + t) as f64 * TICK_S),
+                channel: 20,
+                detector: *d,
+                evt_type: 1,
+                energy_kev: 100.0,
+                overflow: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_crossing_spread_over_a_few_ticks_is_removed() {
+        // 四路散布在 0/1/1/3 栅格；第二次穿越一路没响
+        let v = [
+            (0, 0),
+            (1, 1),
+            (1, 2),
+            (3, 3),
+            (90_000, 0),
+            (90_001, 1),
+            (90_002, 3),
+            (200_000, 2),
+        ];
+        let mut events = on_11b(&v);
+        assert_eq!(remove_coincidences(&mut events), 7);
+        assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn a_shower_of_crossings_is_removed_whole() {
+        // 100 µs 里连着三次穿越：别的簇不算邻近事例，不会互相担保
+        let v: Vec<(i64, u8)> = (0..3)
+            .flat_map(|k| (0..4).map(move |d| (k * 150, d as u8)))
+            .collect();
+        assert_eq!(remove_coincidences(&mut on_11b(&v)), 12);
+    }
+
+    #[test]
+    fn pairs_and_repeats_in_one_detector_are_kept() {
+        let v = [(0, 0), (1, 1), (50_000, 2), (50_002, 2), (50_004, 2)];
+        assert_eq!(remove_coincidences(&mut on_11b(&v)), 0);
+    }
+
+    #[test]
+    fn a_chance_triple_inside_a_bright_burst_is_kept() {
+        // 24 个光子铺在 60 µs（每 10 栅格一个），中间三个恰好挤在 3 个栅格里
+        let mut v: Vec<(i64, u8)> = (0..24).map(|i| (i * 10, (i % 4) as u8)).collect();
+        v.extend([(121, 1), (122, 2)]);
+        v.sort();
+        let mut events = on_11b(&v);
+        let n = events.len();
+        assert_eq!(remove_coincidences(&mut events), 0);
+        assert_eq!(events.len(), n);
     }
 
     fn gap(times: &[f64]) -> bool {

@@ -1,10 +1,12 @@
 use blink_core::error::Error;
-use blink_core::types::{Coverage, ExclusionReason, MissionElapsedTime};
+use blink_core::types::{Coverage, ExclusionReason, ExposureSample, MissionElapsedTime};
 use chrono::prelude::*;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::io::evt::clock_shift;
 use crate::io::orbit_fit::OrbitFitFile;
+use crate::io::posatt::{interpolate_sampled, position_trajectory};
 use crate::io::{PassFile, PosAttFile};
 use crate::types::Event;
 use crate::types::instrument::{Grid, Satellite};
@@ -23,8 +25,10 @@ pub struct Chunk<S: Satellite> {
     pub posatt: Vec<PosAttFile>,
     /// 位姿文件没有位置解时的后备：拟合出来的轨道表（见 `io::orbit_fit`）
     pub orbit_fit: Vec<OrbitFitFile>,
-    /// 各过境的 GTI 截到本小时内，按时间排好
+    /// 各过境的活时间：GTI 去掉读出空白与标定脉冲时段，截到本小时内，按时间排好
     pub gti: Vec<[f64; 2]>,
+    /// 本小时里标定脉冲开着、从活时间里挖掉的秒数
+    pub(super) pulser_removed_s: f64,
     pub(super) dropped_no_ephemeris: AtomicUsize,
     /// 位姿文件没有位置解、位置来自拟合轨道表的候选数，见 `search`
     pub(super) positions_from_orbit_fit: AtomicUsize,
@@ -81,6 +85,31 @@ impl<S: Satellite> blink_core::traits::Chunk for Chunk<S> {
         }
     }
 
+    /// 曝光与搜索同一口径：各过境的活时间段（GTI 去掉读出空白），位置取自位姿，没有位置解时
+    /// 取拟合轨道表。
+    fn exposure_samples(&self, step: f64) -> Option<Vec<ExposureSample>> {
+        let positions = position_trajectory::<S>(&self.posatt);
+        let fitted = crate::io::orbit_fit::trajectory::<S>(&self.orbit_fit);
+        let mut samples = Vec::new();
+        for &[a, b] in &self.gti {
+            let mut t = a;
+            while t < b {
+                let seconds = (b - t).min(step);
+                let met = t + seconds / 2.0;
+                let at = MissionElapsedTime::new(met);
+                let position = interpolate_sampled(&positions, at)
+                    .or_else(|| interpolate_sampled(&fitted, at));
+                samples.push(ExposureSample {
+                    met,
+                    seconds,
+                    position,
+                });
+                t += step;
+            }
+        }
+        Some(samples)
+    }
+
     fn diagnostics(&self) -> Vec<(&'static str, f64)> {
         let mut d = vec![
             ("n_passes", self.passes.len() as f64),
@@ -107,11 +136,20 @@ impl<S: Satellite> blink_core::traits::Chunk for Chunk<S> {
                     .sum::<usize>() as f64,
             ),
         ];
+        if S::CLOCK_TICKS != 0 {
+            d.push(("clock_correction_us", clock_shift::<S>() * 1e6));
+        }
+        if self.pulser_removed_s > 0.0 {
+            d.push(("pulser_seconds_removed", self.pulser_removed_s));
+        }
         if self.posatt_unreadable > 0 {
             d.push(("posatt_unreadable", self.posatt_unreadable as f64));
         }
         if self.posatt_positions_ignored > 0 {
-            d.push(("posatt_positions_ignored", self.posatt_positions_ignored as f64));
+            d.push((
+                "posatt_positions_ignored",
+                self.posatt_positions_ignored as f64,
+            ));
         }
         let fitted = self.positions_from_orbit_fit.load(Ordering::Relaxed);
         if fitted > 0 {
