@@ -9,7 +9,8 @@ The number of days searched cannot be seen in a candidate table; it has to be co
 import sys
 import pandas as pd
 
-NAMES = {'false_positive_per_year': 'fa', 'longitude': 'lon', 'latitude': 'lat', 'altitude': 'alt', 'bin_size_best': 'bin_best'}
+NAMES = {'false_positive_per_year': 'fa', 'longitude': 'lon', 'latitude': 'lat', 'altitude': 'alt', 'bin_size_best': 'bin_best',
+         'delay_s': 'delay', 'dur_s': 'bin_best', 'altitude_m': 'alt'}
 
 
 def main():
