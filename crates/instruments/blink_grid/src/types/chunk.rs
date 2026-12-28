@@ -27,6 +27,9 @@ pub struct Chunk<S: Satellite> {
     pub orbit_fit: Vec<OrbitFitFile>,
     /// 各过境的活时间：GTI 去掉读出空白与标定脉冲时段，截到本小时内，按时间排好
     pub gti: Vec<[f64; 2]>,
+    /// 归档 GTI 去掉脉冲时段，**不**在读出缺口处断开。读出空洞否决按它夹窗：缺口边上的
+    /// 候选窗外一片空白，按 `gti` 夹窗会把缺口当成过境边界放过去。
+    pub(super) read_windows: Vec<[f64; 2]>,
     /// 本小时里标定脉冲开着、从活时间里挖掉的秒数
     pub(super) pulser_removed_s: f64,
     pub(super) dropped_no_ephemeris: AtomicUsize,

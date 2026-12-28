@@ -40,6 +40,7 @@ pub(super) fn from_epoch<S: Satellite>(epoch: &DateTime<Utc>) -> Result<Chunk<S>
     // 先只读 GTI 挑出与本小时有交集的过境，再把它们的事例读进来
     let mut passes = Vec::new();
     let mut gti = Vec::new();
+    let mut read_windows = Vec::new();
     let mut pulser_removed_s = 0.0;
     for path in &evt_files {
         let p = path.to_str().unwrap();
@@ -53,12 +54,15 @@ pub(super) fn from_epoch<S: Satellite>(epoch: &DateTime<Utc>) -> Result<Chunk<S>
             .iter()
             .map(|[a, b]| (b.min(stop) - a.max(start)).max(0.0))
             .sum::<f64>();
-        gti.extend(
-            cut(pass.live_segments(), &pulser)
+        let within_hour = |segments: Vec<[f64; 2]>| {
+            cut(segments, &pulser)
                 .into_iter()
                 .map(|[a, b]| [a.max(start), b.min(stop)])
-                .filter(|[a, b]| b > a),
-        );
+                .filter(|[a, b]| b > a)
+                .collect::<Vec<_>>()
+        };
+        gti.extend(within_hour(pass.live_segments()));
+        read_windows.extend(within_hour(vec![[s, e]]));
         passes.push(pass);
     }
     if passes.is_empty() {
@@ -106,6 +110,7 @@ pub(super) fn from_epoch<S: Satellite>(epoch: &DateTime<Utc>) -> Result<Chunk<S>
         posatt,
         orbit_fit,
         gti,
+        read_windows,
         pulser_removed_s,
         dropped_no_ephemeris: Default::default(),
         positions_from_orbit_fit: Default::default(),

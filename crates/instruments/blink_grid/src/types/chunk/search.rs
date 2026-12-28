@@ -427,9 +427,9 @@ pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
     let signals = results
         .into_iter()
         .filter_map(|candidate| {
-            // 读出空洞否决。本底窗夹到候选所在的那段 GTI 里，过境边界不算空洞。
+            // 读出空洞否决。本底窗夹到候选所在的那次过境里，过境边界不算空洞，读出缺口算。
             let (cs, ce) = (candidate.start.met(), candidate.stop.met());
-            let seg = chunk.gti.iter().find(|g| cs >= g[0] && cs <= g[1]);
+            let seg = chunk.read_windows.iter().find(|g| cs >= g[0] && cs <= g[1]);
             let (from, to) = match seg {
                 Some(g) => (
                     (cs - half_neighbor).max(g[0]),
