@@ -70,7 +70,8 @@ pub struct ExtendedEmission {
     pub observed: u32,
     /// 本底率推得的期望
     pub expected: f64,
-    /// `P(X ≥ observed)` 折成的高斯 σ；p 值下限截在 1e-300。本底有缺口时为 `None`。
+    /// `P(X ≥ observed)` 折成的高斯 σ；p 值截在 [1e-300, 小于 1 的最大浮点数]，
+    /// 所以总是有限值（−8.2 到 37）。只有本底有缺口时为 `None`。
     pub z: Option<f64>,
     /// 逐组超出（观测 − 本底期望），下标即组号
     pub group_excess: Vec<f64>,
@@ -148,7 +149,8 @@ pub fn extended_emission<E: Event>(
         _ => config.max_background_gap,
     };
     let z = (max_gap <= allowed_gap).then(|| {
-        let p = poisson::sf(expected, observed).max(1e-300);
+        // 观测远少于期望时 p 舍入成 1，Z = −∞ 写进 JSON 会变成 null，与"本底有缺口"混淆
+        let p = poisson::sf(expected, observed).clamp(1e-300, 1.0 - f64::EPSILON / 2.0);
         -Normal::standard().inverse_cdf(p)
     });
     // 单组时占比恒为 1，这条判据没有意义：分组只用来挡单组的仪器效应，
@@ -193,6 +195,18 @@ mod tests {
             })
             .collect();
         extended_emission(&events, start, stop, n_groups, |e| e.group as usize, &Default::default())
+    }
+
+    #[test]
+    fn a_rate_that_drops_gives_a_finite_negative_z() {
+        // 10 kHz，检验区间前后降到 2 kHz：没有缺口，观测远少于期望
+        let mut events = uniform(-2.0, -0.1, 10_000.0, 1);
+        events.extend(uniform(-0.1, 0.3, 2_000.0, 1));
+        events.extend(uniform(0.3, 2.0, 10_000.0, 1));
+        let result = run(events, 0.0, 1e-4);
+        let z = result.z.expect("no background gap");
+        assert!(z.is_finite() && z < -8.0, "{z}");
+        assert!(!result.flagged);
     }
 
     #[test]
