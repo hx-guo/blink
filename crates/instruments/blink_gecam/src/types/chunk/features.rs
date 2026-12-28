@@ -27,7 +27,7 @@ const CPD_NEAR_SECONDS: f64 = 1.0e-7;
 /// 延迟加量化，与候选、阈值无关。GECAM-B 上按它并簇之后，安静段的事例流在
 /// 1 µs–10 ms 五个尺度上与泊松一致，所以"簇数"是零假设站得住的计数。
 /// **这里只数、不并**：搜索用的事例流不动，真 TGF 的光子一个不少。
-const CLUSTER_TAU_SECONDS: f64 = 150.0e-9;
+pub(super) const CLUSTER_TAU_SECONDS: f64 = 150.0e-9;
 
 /// 时间有序的事例按相邻间隔 ≤ `CLUSTER_TAU_SECONDS` 单链接，返回簇数。
 fn clusters<S: Satellite>(events: &[Event<S>]) -> usize {
@@ -41,6 +41,21 @@ fn clusters<S: Satellite>(events: &[Event<S>]) -> usize {
         previous = t;
     }
     count
+}
+
+/// 每个 150 ns 簇只留最早那一条：簇搜索用的事件流（见 `search`）。
+pub(super) fn cluster_heads<S: Satellite>(events: &[Event<S>]) -> Vec<Event<S>> {
+    let mut previous = f64::NEG_INFINITY;
+    events
+        .iter()
+        .filter(|event| {
+            let t = event.time().met();
+            let head = t - previous > CLUSTER_TAU_SECONDS;
+            previous = t;
+            head
+        })
+        .cloned()
+        .collect()
 }
 
 impl<S: Satellite> Chunk<S> {
@@ -189,6 +204,11 @@ mod tests {
         ];
         assert_eq!(clusters(&events), 3);
         assert_eq!(clusters::<SatC>(&[]), 0);
+        let heads: Vec<u8> = cluster_heads(&events)
+            .iter()
+            .map(|e| e.detector_id)
+            .collect();
+        assert_eq!(heads, vec![1, 4, 5]);
     }
 
     #[test]

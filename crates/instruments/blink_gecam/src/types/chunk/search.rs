@@ -39,6 +39,14 @@ pub(super) const SEARCH_HOLLOW_MILLISECONDS: f64 = 10.0;
 /// 的候选表前后不可比。
 const CPD_BASELINE_SECONDS: f64 = 1.0;
 
+/// 设成 `1` 时在**簇流**上搜：每个 150 ns 单链接簇只算一个事件，本底与候选窗同样
+/// 这么数。默认关（在事例流上搜）；开不开是搜索语义的选择，见 OPEN-QUESTIONS 第 45 条。
+///
+/// 理由：GECAM 的事例流不是泊松的（带电粒子一次点亮多路），簇流是（第 22 条门槛
+/// (3)）。在簇流上搜，最佳格由零假设站得住的计数挑，`count`、`mean`、`fa` 是簇数
+/// 口径；光子数不受影响，仍在 `features`（`n_core`）、`acd.n` 与逐路计数里。
+const CLUSTER_SEARCH_ENV: &str = "GECAM_CLUSTER_SEARCH";
+
 /// 搜索用的事例流，以及成流途中丢掉、并掉的条数。
 pub struct SearchEvents<S: Satellite> {
     /// 时间有序
@@ -109,8 +117,11 @@ pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
         })
         .collect();
 
+    let cluster_stream = std::env::var(CLUSTER_SEARCH_ENV)
+        .is_ok_and(|value| value == "1")
+        .then(|| super::features::cluster_heads(&events));
     let results = search_new(
-        &events,
+        cluster_stream.as_deref().unwrap_or(&events),
         1,
         chunk.span[0],
         chunk.span[1],
