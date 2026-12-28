@@ -9,3 +9,5 @@ Method and results: docs/status-2612/selection.md (main checkout).
 
 `purity.py` is the library: `Calibration(fa, dur, lat, fa_max, dur_edges, lat_edges)`, then `.p()`,
 `.fa_gate(P0)`, `.background(P0)`. Needs numpy and matplotlib. `fa` must come from P(X >= k).
+
+`glm_check.py POOL_DIR GLM_ASSOC_CSV` compares `p_tgf` with GOES GLM lightning (table from the lightning line), night and day apart.
