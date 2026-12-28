@@ -37,4 +37,11 @@ pub trait Chunk {
     fn exposure_samples(&self, _step_seconds: f64) -> Option<Vec<ExposureSample>> {
         None
     }
+
+    /// 搜索实际用到的事例流：准入、GTI、读出修正（去重、删粒子簇……）之后，按时间排好，
+    /// 截到本单元的时间范围（相邻小时文件有重叠时）。复核（`blink vet`）从这里取，与搜索
+    /// 同一份实现。默认 `None`：还没有提供。
+    fn search_events(&self) -> Option<Vec<Self::Event>> {
+        None
+    }
 }

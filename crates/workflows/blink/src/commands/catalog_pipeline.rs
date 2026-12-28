@@ -2,12 +2,15 @@
 //!
 //! 与 `catalog.rs`（读 `tgfs.json`、论文判选）的区别：
 //!
-//! * **不用闪电数据。** 判选只有一档：`fa ≤ 1e-5`。闪电数据总比卫星数据晚到，
-//!   实时管线不等它。
+//! * **不用闪电数据。** 闪电数据总比卫星数据晚到，实时管线不等它。
+//! * **判选常数按仪器取**（`VetSource::selection`，可用 `--selection` 的 JSON 覆盖），
+//!   原样写进 manifest。HXMT：`fa ≤ 1e-5`、列车阈 34、GRB 剔除。
 //! * **列车在这里算。** 邻居数与阈值用 `blink_algorithms::train`，与 `blink wwlln`
 //!   同一实现，池是磁盘上全部 `*_signals.json`。
 //! * **GRB 剔除。** 读 `blink vet` 的逐候选判据，再把被判掉者 1 s 内的入选候选算作
 //!   同一个暴一并剔除（HXMT 论文 4.6 节）。
+//! * **仪器特有的否决。** `VetSource::checks` 的结果只有列进 `SelectionConfig::vetoes`
+//!   才剔候选；没列进去的照样作为 `check_*` 列写出来。
 //! * **事件状态。** 判据所需的数据都齐了才是 `final`，否则 `provisional` 并写明
 //!   缺什么（`pending` 列）。编号只发给 final（见 docs/tgf-pipeline-design.md 第 3 节）。
 //!   数据缺口过了宽限期就是定论：缺数小时算已有结论；本底有缺口、GRB 检验算不出 Z 的候选
@@ -16,7 +19,7 @@
 //! 产出到 `--out-dir`：
 //!
 //! * `catalog.csv`：入选事件（final 与 provisional），按 start 排序；
-//! * `rejected.csv`：过了显著性但被列车或 GRB 判据剔除的候选及原因；
+//! * `rejected.csv`：过了显著性但被列车、GRB 判据或仪器特有否决剔除的候选及原因；
 //! * `manifest.json`：代码版本、判据常数、逐步计数、数据范围与活时间；
 //! * `exposure.json`：逐日 `*_exposure.json`（S5）的合计——1° 经纬格、纬度 × 视太阳时、
 //!   纬度 × 月份的活时间（秒），率估计的分母。活时间与搜索同一口径。
@@ -24,8 +27,11 @@
 //! 逐步计数同时打印到 stderr，无静默过滤。
 
 use crate::commands::vet::Vet;
-use blink_algorithms::train::{TRAIN_HALF_WINDOW_US, neighbor_counts_us, train_threshold};
-use blink_core::traits::Instrument;
+use blink_algorithms::selection::{SelectionConfig, SelectionStatus, TrainThreshold};
+use blink_algorithms::train::{
+    TRAIN_HALF_WINDOW_US, median_u32, neighbor_counts_us, train_threshold,
+};
+use blink_algorithms::vet::VetSource;
 use blink_core::types::{ExclusionReason, UnifiedSignal};
 use blink_hxmt_he::algorithms::acd::{BEAM_P_THRESHOLD, TOP_SHARE_REFERENCE};
 use blink_search::DayReport;
@@ -34,11 +40,6 @@ use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Timelike, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
-
-/// 判选：fa ≤ 1e-5（HXMT 论文的直接显著档，污染约 0.3%）
-pub const SELECT_FA: f64 = 1e-5;
-/// 被 GRB 判据判掉的候选这么近（秒）以内的入选候选算同一个暴
-pub const SAME_BURST_S: f64 = 1.0;
 
 /// 一天的磁盘产物
 struct Day {
@@ -122,14 +123,17 @@ enum Rejection {
     Train,
     Grb,
     GrbSameBurst,
+    /// `SelectionConfig::vetoes` 的下标
+    Veto(usize),
 }
 
 impl Rejection {
-    fn as_str(&self) -> &'static str {
+    fn reason(&self, config: &SelectionConfig) -> String {
         match self {
-            Rejection::Train => "train",
-            Rejection::Grb => "grb",
-            Rejection::GrbSameBurst => "grb_same_burst",
+            Rejection::Train => "train".into(),
+            Rejection::Grb => "grb".into(),
+            Rejection::GrbSameBurst => "grb_same_burst".into(),
+            Rejection::Veto(k) => format!("veto_{}", config.vetoes[*k]),
         }
     }
 }
@@ -143,12 +147,47 @@ fn group_share(vet: &&Vet) -> Option<String> {
     (vet.grb.group_excess.len() > 1).then(|| format!("{:.3}", vet.grb.max_group_share))
 }
 
-pub fn cmd_catalog_pipeline<I: Instrument>(
+/// manifest 里 GRB 判据的说明；HXMT 的分组是机箱
+const GRB_RULE: &str = "Z > 5 in [-0.1, +0.3) s outside the candidate, largest box share < 0.6";
+
+/// 判选常数：仪器自带的值，叠加 `--selection` 文件里给出的字段，再叠加两个列车阈开关。
+/// 拼错的字段名与还没实现的预留字段都报错，不悄悄忽略。判选已冻结（已发表）的仪器不接受任何改动。
+pub fn selection_config<I: VetSource>(
+    overrides: Option<&Path>,
+    train_threshold: Option<u32>,
+    train_threshold_from_pool: bool,
+) -> SelectionConfig {
+    let mut config = I::selection();
+    if let Some(path) = overrides {
+        let fields: serde_json::Map<String, serde_json::Value> =
+            read_json(path).unwrap_or_else(|| panic!("cannot read {}", path.display()));
+        let mut value = serde_json::to_value(&config).expect("serialize selection");
+        value.as_object_mut().expect("selection is an object").extend(fields);
+        config = serde_json::from_value(value)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    }
+    if let Some(n) = train_threshold {
+        config.train_threshold = TrainThreshold::Fixed(n);
+    } else if train_threshold_from_pool {
+        config.train_threshold = TrainThreshold::FromPool;
+    }
+    config.validate().unwrap_or_else(|e| panic!("selection: {e}"));
+    let builtin = I::selection();
+    assert!(
+        builtin.status != SelectionStatus::Frozen || config == builtin,
+        "selection: the selection of {} is published and frozen",
+        I::name()
+    );
+    config
+}
+
+pub fn cmd_catalog_pipeline<I: VetSource>(
     data: &Path,
     out_dir: &Path,
-    fixed_train_threshold: Option<u32>,
+    config: &SelectionConfig,
     settle_days: i64,
 ) {
+    let select_fa = config.max_false_positive_per_year;
     // 比它新的缺数小时不算"已有结论"：数据晚到时，相邻事件的列车计数还会变
     let settled_before = Utc::now() - TimeDelta::days(settle_days);
     let slug = I::name().replace('/', "_");
@@ -212,14 +251,17 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
     // S3 列车：全池邻居数，阈值按池或固定
     let times_us: Vec<i64> = pool.iter().map(|s| s.start.timestamp_micros()).collect();
     let neighbors = neighbor_counts_us(&times_us);
-    let threshold = fixed_train_threshold.unwrap_or_else(|| train_threshold(&times_us, &neighbors));
+    let (threshold, threshold_fixed) = match config.train_threshold {
+        TrainThreshold::Fixed(n) => (n, true),
+        TrainThreshold::FromPool => (train_threshold(&times_us, &neighbors), false),
+    };
 
-    // S4 判选：显著性 → 列车 → GRB（逐候选） → 同一个暴
+    // S4 判选：显著性 → 列车 → GRB（逐候选） → 同一个暴 → 仪器特有的否决
     let mut rejected: Vec<(usize, Rejection)> = Vec::new();
     let mut selected: Vec<usize> = Vec::new();
     let mut n_significant = 0usize;
     for (i, signal) in pool.iter().enumerate() {
-        if signal.false_positive_per_year > SELECT_FA {
+        if signal.false_positive_per_year > select_fa {
             continue;
         }
         n_significant += 1;
@@ -232,12 +274,22 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
     let n_after_train = selected.len();
     let flagged: Vec<i64> = selected
         .iter()
+        .filter(|_| config.grb_veto)
         .filter(|&&i| vets.get(&pool[i].start).is_some_and(|v| v.grb.flagged))
         .map(|&i| times_us[i])
         .collect();
-    let same_burst_us = (SAME_BURST_S * 1e6) as i64;
+    let same_burst_us = (config.grb_same_burst_s * 1e6) as i64;
     let mut kept: Vec<usize> = Vec::new();
     let (mut n_grb, mut n_same_burst) = (0usize, 0usize);
+    let mut n_vetoed = vec![0usize; config.vetoes.len()];
+    // 第一条判中的否决；判不了（没复核、没有这一项、数据不足）的不剔，进 `pending`
+    let veto_of = |signal: &UnifiedSignal| -> Option<usize> {
+        let vet = vets.get(&signal.start)?;
+        config
+            .vetoes
+            .iter()
+            .position(|name| vet.checks.get(name).is_some_and(|c| c.flagged == Some(true)))
+    };
     for i in selected {
         let t = times_us[i];
         if flagged.binary_search(&t).is_ok() {
@@ -246,6 +298,9 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
         } else if flagged.iter().any(|&f| (f - t).abs() < same_burst_us) {
             n_same_burst += 1;
             rejected.push((i, Rejection::GrbSameBurst));
+        } else if let Some(k) = veto_of(pool[i]) {
+            n_vetoed[k] += 1;
+            rejected.push((i, Rejection::Veto(k)));
         } else {
             kept.push(i);
         }
@@ -258,8 +313,21 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
         match vets.get(&signal.start) {
             None => pending.push("not_vetted"),
             // 本底有缺口算不出 Z：宽限期内等数据，过了就是定论，按论文入选
-            Some(v) if v.grb.z.is_none() && signal.start >= settled_before => pending.push("grb_background_gap"),
-            Some(_) => {}
+            Some(v) => {
+                let waiting = signal.start >= settled_before;
+                if config.grb_veto && v.grb.z.is_none() && waiting {
+                    pending.push("grb_background_gap");
+                }
+                for name in &config.vetoes {
+                    match v.checks.get(name) {
+                        // vet 文件是旧版写的，没有这一项：重跑 `blink vet --force`，不会自己好
+                        None => pending.push("veto_not_computed"),
+                        Some(c) if c.flagged.is_none() && waiting => pending.push("veto_undecided"),
+                        Some(_) => {}
+                    }
+                }
+                pending.dedup();
+            }
         }
         let mut hour = floor_hour(signal.start - half_window);
         let last = floor_hour(signal.start + half_window);
@@ -278,8 +346,15 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
         "cand_id,instrument,status,pending,start,stop,peak,duration_us,count,\
          false_positive_per_year,longitude,latitude,altitude_km,solar_time,neighbors_10min,\
          grb_z,grb_max_box_share,electron_beam,beam_p,det_share_max,\
-         n,n_acd,n_acd_multi,n_bg,n_acd_bg\n",
+         n,n_acd,n_acd_multi,n_bg,n_acd_bg",
     );
+    // 仪器特有判据各占两列（值、是否判中）；没有这类判据的仪器（HXMT）列不变
+    let check_names: BTreeSet<&str> =
+        vets.values().flat_map(|v| v.checks.keys().map(String::as_str)).collect();
+    for name in &check_names {
+        rows.push_str(&format!(",check_{name},check_{name}_flag"));
+    }
+    rows.push('\n');
     let (mut n_final, mut n_beams) = (0usize, 0usize);
     let mut pending_counts: BTreeMap<&str, usize> = BTreeMap::new();
     for &i in &kept {
@@ -296,7 +371,7 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
         n_beams += beam.is_some_and(|b| b.flagged) as usize;
         let acd = vet.and_then(|v| v.acd.as_ref()).or(s.acd.as_ref());
         rows.push_str(&format!(
-            "{},{},{},{},{},{},{},{:.3},{},{:e},{:.4},{:.4},{:.1},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{:.3},{},{:e},{:.4},{:.4},{:.1},{},{},{},{},{},{},{},{}",
             cand_id(&slug, &s.start),
             I::name(),
             if pending.is_empty() { "final" } else { "provisional" },
@@ -325,6 +400,18 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
                 None => ",,,,".to_string(),
             },
         ));
+        for name in &check_names {
+            let check = vet.and_then(|v| v.checks.get(*name));
+            rows.push_str(&format!(
+                ",{},{}",
+                check.and_then(|c| c.value).map(|v| format!("{v:.6e}")).unwrap_or_default(),
+                check
+                    .and_then(|c| c.flagged)
+                    .map(|f| (f as u8).to_string())
+                    .unwrap_or_default(),
+            ));
+        }
+        rows.push('\n');
     }
     fs::write(out_dir.join("catalog.csv"), rows).expect("failed to write catalog.csv");
 
@@ -339,7 +426,7 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
             cand_id(&slug, &s.start),
             time_string(&s.start),
             s.false_positive_per_year,
-            reason.as_str(),
+            reason.reason(config),
             neighbors[*i],
             vet.and_then(|v| v.grb.z).map(|z| format!("{z:.2}")).unwrap_or_default(),
             vet.and_then(group_share).unwrap_or_default(),
@@ -350,6 +437,15 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
     let n_train = n_significant - n_after_train;
     // 电子束检验只在有 ACD 的仪器上做（vet 给出 electron_beam）
     let has_beam_test = vets.values().any(|v| v.electron_beam.is_some());
+    let vetoed: BTreeMap<&str, usize> =
+        config.vetoes.iter().map(String::as_str).zip(n_vetoed.iter().copied()).collect();
+    // 复核过的入选候选里各判据判中多少，不管有没有当否决用：开关一条否决之前先看这里
+    let mut check_flagged: BTreeMap<&str, usize> = check_names.iter().map(|&n| (n, 0)).collect();
+    for i in rejected.iter().map(|(i, _)| *i).chain(kept.iter().copied()) {
+        for (name, check) in vets.get(&pool[i].start).iter().flat_map(|v| &v.checks) {
+            *check_flagged.entry(name).or_default() += (check.flagged == Some(true)) as usize;
+        }
+    }
     let mut manifest = serde_json::json!({
         "instrument": I::name(),
         "slug": slug,
@@ -367,14 +463,13 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
             "days_with_exposure": days_with_exposure,
         },
         "selection": {
-            "max_false_positive_per_year": SELECT_FA,
+            "max_false_positive_per_year": select_fa,
             "train_half_window_s": TRAIN_HALF_WINDOW_US / 1_000_000,
             "train_threshold": threshold,
-            "train_threshold_fixed": fixed_train_threshold.is_some(),
+            "train_threshold_fixed": threshold_fixed,
             "missing_data_settle_days": settle_days,
-            "grb_rule": "Z > 5 in [-0.1, +0.3) s outside the candidate; with several detector groups \
-                         (HXMT/HE: boxes), largest group share < 0.6",
-            "grb_same_burst_s": SAME_BURST_S,
+            "grb_rule": GRB_RULE,
+            "grb_same_burst_s": config.grb_same_burst_s,
         },
         "counts": {
             "pool": n_pool,
@@ -389,6 +484,25 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
             "electron_beams": n_beams,
         },
     });
+    // 已发表的仪器：manifest 的字段也与发表时相同，不加不改
+    if config.status != SelectionStatus::Frozen {
+        let selection = &mut manifest["selection"];
+        selection["status"] = serde_json::json!(config.status);
+        selection["pool_median_neighbors"] =
+            serde_json::json!(if n_pool > 0 { median_u32(&neighbors) } else { 0 });
+        selection["grb_rule"] = serde_json::json!(if I::N_GROUPS > 1 {
+            GRB_RULE.replace("box", "group")
+        } else {
+            GRB_RULE.split(", largest").next().unwrap_or(GRB_RULE).to_string()
+        });
+        selection["grb_veto"] = serde_json::json!(config.grb_veto);
+        selection["vetoes"] = serde_json::json!(config.vetoes);
+        selection["calibration"] = serde_json::json!(config.calibration);
+        selection["max_far"] = serde_json::json!(config.max_far);
+        selection["min_p_tgf"] = serde_json::json!(config.min_p_tgf);
+        manifest["counts"]["vetoed"] = serde_json::json!(vetoed);
+        manifest["counts"]["check_flagged"] = serde_json::json!(check_flagged);
+    }
     if has_beam_test {
         manifest["selection"]["electron_beam_p"] = serde_json::json!(BEAM_P_THRESHOLD);
         manifest["selection"]["electron_beam_top_share_reference"] = serde_json::json!(TOP_SHARE_REFERENCE);
@@ -412,12 +526,13 @@ pub fn cmd_catalog_pipeline<I: Instrument>(
     .expect("failed to write manifest.json");
 
     eprintln!(
-        "catalog {}: pool {n_pool} -> fa<={SELECT_FA:e} {n_significant} -> train removed {n_train} \
-         (neighbors > {threshold}{}) -> GRB removed {n_grb} + same burst {n_same_burst} -> \
+        "catalog {}: pool {n_pool} -> fa<={select_fa:e} {n_significant} -> train removed {n_train} \
+         (neighbors > {threshold}{}) -> GRB removed {n_grb} + same burst {n_same_burst} -> {}\
          catalog {} ({n_final} final, {} provisional {pending_counts:?}), {n_beams} electron beams; \
          {:.2} yr searched over {} days, exposure {:.2} yr live on {days_with_exposure} days -> {}",
         I::name(),
-        if fixed_train_threshold.is_some() { ", fixed" } else { "" },
+        if threshold_fixed { ", fixed" } else { "" },
+        vetoed.iter().map(|(name, n)| format!("{name} removed {n} -> ")).collect::<String>(),
         kept.len(),
         kept.len() - n_final,
         searched_seconds / (365.25 * 86400.0),
@@ -510,7 +625,7 @@ mod tests {
 
         let out = dir.join("out");
         // 宽限期按 10 万天算：数据都还"刚到"，缺口都还在等
-        cmd_catalog_pipeline::<HxmtHe>(&dir.join("data"), &out, Some(34), 100_000);
+        cmd_catalog_pipeline::<HxmtHe>(&dir.join("data"), &out, &HxmtHe::selection(), 100_000);
 
         let csv = fs::read_to_string(out.join("catalog.csv")).unwrap();
         let row = |t: &str| csv.lines().find(|l| l.contains(t)).map(str::to_string);
@@ -546,6 +661,137 @@ mod tests {
     }
 
     #[test]
+    fn a_check_removes_candidates_only_when_it_is_listed_as_a_veto() {
+        let dir = std::env::temp_dir().join(format!("blink_catalog_veto_{}", std::process::id()));
+        let month = dir.join("data/Insight-HXMT_HE/2024/10");
+        fs::create_dir_all(&month).unwrap();
+        let starts = ["2024-10-09T02:00:00.000000000Z", "2024-10-09T04:00:00.000000000Z", "2024-10-09T06:00:00.000000000Z"];
+        let signals: Vec<String> = starts.iter().map(|s| signal(s, 1e-9)).collect();
+        fs::write(month.join("20241009_signals.json"), format!("[{}]", signals.join(","))).unwrap();
+        fs::write(month.join("20241009_hours.json"), hours("2024-10-09", 24)).unwrap();
+        // 判中、没判中、数据不足
+        let vets: Vec<String> = starts
+            .iter()
+            .zip([("0.9", "true"), ("0.1", "false"), ("null", "null")])
+            .map(|(s, (value, flagged))| {
+                let v = vet(s, Some(0.1), false);
+                format!(r#"{},"checks": {{"pair": {{"value": {value}, "flagged": {flagged}}}}}}}"#, &v[..v.len() - 1])
+            })
+            .collect();
+        fs::write(month.join("20241009_vet.json"), format!("[{}]", vets.join(","))).unwrap();
+        let run = |config: &SelectionConfig, settle: i64, tag: &str| {
+            let out = dir.join(tag);
+            cmd_catalog_pipeline::<HxmtHe>(&dir.join("data"), &out, config, settle);
+            let read = |f: &str| fs::read_to_string(out.join(f)).unwrap();
+            let manifest: serde_json::Value = serde_json::from_str(&read("manifest.json")).unwrap();
+            (read("catalog.csv"), read("rejected.csv"), manifest)
+        };
+        // 只记不剔（HXMT 自己没有这类判据，这里只借它的数据格式）
+        let open = || SelectionConfig { status: SelectionStatus::Provisional, ..HxmtHe::selection() };
+        let (csv, _, manifest) = run(&open(), 7, "off");
+        assert_eq!(csv.lines().count(), 4);
+        assert!(csv.lines().next().unwrap().ends_with(",n_acd_bg,check_pair,check_pair_flag"));
+        assert_eq!(manifest["counts"]["check_flagged"]["pair"], 1);
+        assert_eq!(manifest["counts"]["vetoed"], serde_json::json!({}));
+        // 列为否决：剔一个；数据不足的在宽限期内等，过了就入选
+        let config = SelectionConfig { vetoes: vec!["pair".into()], ..open() };
+        let (csv, rejected, manifest) = run(&config, 7, "on");
+        assert_eq!(csv.lines().count(), 3);
+        assert!(!csv.contains("provisional"));
+        assert!(rejected.contains(",veto_pair,"));
+        assert_eq!(manifest["counts"]["vetoed"]["pair"], 1);
+        assert!(run(&config, 100_000, "wait").0.contains(",provisional,veto_undecided,"));
+        // vet 里根本没有这一项：不当作没判中
+        let config = SelectionConfig { vetoes: vec!["other".into()], ..open() };
+        assert_eq!(run(&config, 7, "absent").0.matches(",provisional,veto_not_computed,").count(), 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_published_selection_of_hxmt_is_locked() {
+        use blink_algorithms::extended_emission::ExtendedEmissionConfig;
+        // 论文与已公开目录的值。改这里等于改已发表的判选。
+        let published = SelectionConfig {
+            status: SelectionStatus::Frozen,
+            max_false_positive_per_year: 1e-5,
+            train_threshold: TrainThreshold::Fixed(34),
+            grb_veto: true,
+            grb_same_burst_s: 1.0,
+            vetoes: vec![],
+            calibration: None,
+            max_far: None,
+            min_p_tgf: None,
+        };
+        assert_eq!(selection_config::<HxmtHe>(None, None, false), published);
+        let grb: ExtendedEmissionConfig = HxmtHe::extended_emission_config();
+        assert_eq!((grb.z_threshold, grb.max_group_share), (5.0, 0.6));
+        assert_eq!((grb.test, grb.background), ((-0.1, 0.3), [(-2.0, -0.5), (0.5, 2.0)]));
+        assert_eq!((grb.exclude_pad, grb.max_background_gap), (0.001, 0.01));
+        assert_eq!(grb.gap_expected_counts, None);
+        assert_eq!(HxmtHe::N_GROUPS, 3);
+        // 写出原值可以，任何改动都拒绝
+        assert_eq!(selection_config::<HxmtHe>(None, Some(34), false), published);
+        assert!(std::panic::catch_unwind(|| selection_config::<HxmtHe>(None, Some(35), false)).is_err());
+        assert!(std::panic::catch_unwind(|| selection_config::<HxmtHe>(None, None, true)).is_err());
+        let path = std::env::temp_dir().join(format!("blink_selection_hxmt_{}.json", std::process::id()));
+        for change in [
+            r#"{"max_false_positive_per_year": 1e-3}"#,
+            r#"{"grb_veto": false}"#,
+            r#"{"vetoes": ["pair"]}"#,
+            r#"{"status": "provisional"}"#,
+            r#"{"min_p_tgf": 0.9}"#,
+        ] {
+            fs::write(&path, change).unwrap();
+            assert!(
+                std::panic::catch_unwind(|| selection_config::<HxmtHe>(Some(&path), None, false)).is_err(),
+                "{change} accepted"
+            );
+        }
+        fs::remove_file(&path).unwrap();
+    }
+
+    /// 已公开目录的列与 manifest 字段：不加、不减、不改名
+    #[test]
+    fn the_published_format_of_hxmt_is_locked() {
+        let dir = std::env::temp_dir().join(format!("blink_catalog_format_{}", std::process::id()));
+        let month = dir.join("data/Insight-HXMT_HE/2024/10");
+        fs::create_dir_all(&month).unwrap();
+        let start = "2024-10-09T02:00:00.000000000Z";
+        fs::write(month.join("20241009_signals.json"), format!("[{}]", signal(start, 1e-9))).unwrap();
+        fs::write(month.join("20241009_hours.json"), hours("2024-10-09", 24)).unwrap();
+        fs::write(month.join("20241009_vet.json"), format!("[{}]", vet(start, Some(0.1), false))).unwrap();
+        let out = dir.join("cat");
+        cmd_catalog_pipeline::<HxmtHe>(&dir.join("data"), &out, &HxmtHe::selection(), 7);
+        let csv = fs::read_to_string(out.join("catalog.csv")).unwrap();
+        assert_eq!(csv.lines().next().unwrap(), "cand_id,instrument,status,pending,start,stop,peak,duration_us,count,false_positive_per_year,longitude,latitude,altitude_km,solar_time,neighbors_10min,grb_z,grb_max_box_share,electron_beam,beam_p,det_share_max,n,n_acd,n_acd_multi,n_bg,n_acd_bg");
+        let manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join("manifest.json")).unwrap()).unwrap();
+        let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>().join(" ");
+        assert_eq!(keys(&manifest["selection"]), "electron_beam_p electron_beam_top_share_reference grb_rule grb_same_burst_s max_false_positive_per_year missing_data_settle_days train_half_window_s train_threshold train_threshold_fixed");
+        assert_eq!(keys(&manifest["counts"]), "catalog electron_beams final grb_removed grb_same_burst_removed pending pool provisional significant train_removed");
+        assert_eq!(
+            manifest["selection"]["grb_rule"],
+            "Z > 5 in [-0.1, +0.3) s outside the candidate, largest box share < 0.6"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_selection_file_changes_only_the_fields_it_names() {
+        use blink_svom_grm::types::SvomGrm;
+        let path = std::env::temp_dir().join(format!("blink_selection_{}.json", std::process::id()));
+        fs::write(&path, r#"{"max_false_positive_per_year": 1e-3, "train_threshold": {"fixed": 128}}"#).unwrap();
+        let c = selection_config::<SvomGrm>(Some(&path), None, false);
+        assert_eq!(c.max_false_positive_per_year, 1e-3);
+        assert_eq!(c.train_threshold, TrainThreshold::Fixed(128));
+        assert!(c.grb_veto);
+        // 拼错的字段名要报错
+        fs::write(&path, r#"{"max_fa": 1e-3}"#).unwrap();
+        assert!(std::panic::catch_unwind(|| selection_config::<SvomGrm>(Some(&path), None, false)).is_err());
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn a_recently_missing_hour_keeps_its_neighbours_provisional() {
         let dir = std::env::temp_dir().join(format!("blink_catalog_settle_{}", std::process::id()));
         let month = dir.join("data/Insight-HXMT_HE/2024/10");
@@ -572,7 +818,7 @@ mod tests {
         fs::write(month.join("20241009_vet.json"), format!("[{}]", vet("2024-10-09T21:55:00.000000000Z", Some(0.1), false))).unwrap();
         let row = |settle: i64| {
             let out = dir.join(format!("out{settle}"));
-            cmd_catalog_pipeline::<HxmtHe>(&dir.join("data"), &out, Some(34), settle);
+            cmd_catalog_pipeline::<HxmtHe>(&dir.join("data"), &out, &HxmtHe::selection(), settle);
             fs::read_to_string(out.join("catalog.csv")).unwrap().lines().nth(1).unwrap().to_string()
         };
         // 宽限期还没过（按 10 万天算）：等数据
@@ -592,7 +838,7 @@ mod tests {
         fs::write(month.join("20241009_vet.json"), format!("[{}]", vet("2024-10-09T04:00:00.000000000Z", None, false))).unwrap();
         let row = |settle: i64| {
             let out = dir.join(format!("out{settle}"));
-            cmd_catalog_pipeline::<HxmtHe>(&dir.join("data"), &out, Some(34), settle);
+            cmd_catalog_pipeline::<HxmtHe>(&dir.join("data"), &out, &HxmtHe::selection(), settle);
             fs::read_to_string(out.join("catalog.csv")).unwrap().lines().nth(1).unwrap().to_string()
         };
         // 宽限期内：缺口可能等来数据

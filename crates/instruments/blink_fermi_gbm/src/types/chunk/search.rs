@@ -310,6 +310,7 @@ pub(super) fn search(chunk: &Chunk) -> Vec<Signal<Event>> {
                 // 暂未填：GBM 14 路 NaI 本可定向，但全量正在跑，不中途改产物内容
                 // ——见 blink_core::DetectorCounts
                 detectors: Some(detector_counts(&events, candidate.start, candidate.stop)),
+                features: None,
             })
         })
         .collect::<Vec<_>>();

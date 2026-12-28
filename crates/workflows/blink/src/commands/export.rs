@@ -47,6 +47,11 @@ const NUMERIC: &[&str] = &[
     "n_acd_bg",
 ];
 
+/// 仪器特有判据的列（`check_*`，见 `blink catalog`）都是数值
+fn is_numeric(column: &str) -> bool {
+    NUMERIC.contains(&column) || column.starts_with("check_")
+}
+
 fn read_csv(path: &Path) -> (Vec<String>, Vec<Vec<String>>) {
     let content =
         fs::read_to_string(path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
@@ -138,7 +143,8 @@ fn read_vets(data: &Path, slug: &str, day: &str) -> HashMap<DateTime<Utc>, Vet> 
 
 fn light_curve_json(vet: &Vet) -> Value {
     match &vet.light_curve {
-        Some(lc) => json!({
+        Some(lc) => {
+            let mut value = json!({
             "peak": lc.peak,
             // [t_us, 探测器, 道址, ACD 位]：逐事例对象太占地方
             "columns": ["t_us", "det", "channel", "acd"],
@@ -148,7 +154,17 @@ fn light_curve_json(vet: &Vet) -> Value {
             "context_bin_s": lc.context_bin_s,
             "context_start_s": lc.context_start_s,
             "context": lc.context,
-        }),
+            });
+            if !lc.particles.is_empty() {
+                value["particle_columns"] = json!(["t_us", "unit", "channel"]);
+                value["particles"] = lc
+                    .particles
+                    .iter()
+                    .map(|p| json!([(p.t_us * 100.0).round() / 100.0, p.unit, p.channel]))
+                    .collect();
+            }
+            value
+        }
         None => Value::Null,
     }
 }
@@ -254,7 +270,7 @@ pub fn cmd_export(args: &ExportArgs) {
             if h == "instrument" {
                 continue;
             }
-            let numeric = NUMERIC.contains(&h.as_str());
+            let numeric = is_numeric(h);
             columns.insert(h.clone(), rows.iter().map(|r| cell(&r[j], numeric)).collect());
         }
         write_json(
@@ -288,7 +304,7 @@ pub fn cmd_export(args: &ExportArgs) {
                 fields.insert("name".into(), name_of(r).map(Value::from).unwrap_or(Value::Null));
                 for (j, h) in header.iter().enumerate() {
                     if h != "instrument" {
-                        fields.insert(h.clone(), cell(&r[j], NUMERIC.contains(&h.as_str())));
+                        fields.insert(h.clone(), cell(&r[j], is_numeric(h)));
                     }
                 }
                 let start: Option<DateTime<Utc>> = r[i_start].parse().ok();
@@ -371,6 +387,11 @@ pub fn cmd_export(args: &ExportArgs) {
         if detections.is_empty() && n["status"] == "active" {
             continue;
         }
+        // 公开导出：只有未导出的仪器看到过的编号，撤销或合并了也不能露出名字和时刻
+        let elsewhere = names.detections.iter().any(|d| d["name"] == n["name"]);
+        if args.public_only && detections.is_empty() && elsewhere {
+            continue;
+        }
         names_json.push(json!({
             "name": n["name"],
             "peak_utc": n["peak_utc"],
@@ -406,4 +427,111 @@ pub fn cmd_export(args: &ExportArgs) {
         names_json.len(),
         args.out.display()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HXMT: &str = "Insight-HXMT/HE";
+    const PRIVATE: [&str; 3] = ["Fermi/GBM", "SVOM/GRM", "GECAM-B"];
+
+    fn catalog(root: &Path, instrument: &str, start: &str) -> PathBuf {
+        let slug = instrument.replace('/', "_");
+        let dir = root.join("catalogs").join(&slug);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            json!({"instrument": instrument, "slug": slug, "counts": {"electron_beams": 0},
+                   "data": {"first_day": "2026-10-21", "last_day": "2026-10-21", "searched_seconds": 1.0},
+                   "generated_at": "t", "blink_git": "g"})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("catalog.csv"),
+            format!(
+                "cand_id,instrument,status,start,stop,peak,count,longitude,latitude\n\
+                 {slug}-x,{instrument},final,{start},{start},{start},20,1.0,2.0\n"
+            ),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn all_text(dir: &Path) -> String {
+        let mut text = String::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            text.push_str(&format!("{}\n", path.display()));
+            if path.is_dir() {
+                text.push_str(&all_text(&path));
+            } else {
+                text.push_str(&fs::read_to_string(&path).unwrap());
+            }
+        }
+        text
+    }
+
+    /// 公开站只有登记表名单里的仪器：别的仪器的名字、目录名、事件时刻，在公开导出的任何
+    /// 文件名和内容里都不能出现；同一批目录不加 `--public-only` 时全部导出。
+    #[test]
+    fn the_public_export_never_mentions_a_private_instrument() {
+        let root = std::env::temp_dir().join(format!("blink_export_public_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let registry = root.join("registry");
+        fs::create_dir_all(&registry).unwrap();
+        fs::write(registry.join("public_instruments.txt"), format!("{HXMT}\n")).unwrap();
+        let time = |k: usize| format!("2026-10-21T0{k}:00:00Z");
+        let mut catalogs = vec![catalog(&root, HXMT, &time(0))];
+        catalogs.extend(PRIVATE.iter().enumerate().map(|(k, i)| catalog(&root, i, &time(k + 1))));
+        // AA 是 HXMT 与 GBM 共同探测；AB..AD 只有内部仪器看到过，状态各不相同
+        let mut names = String::from("name,peak_utc,assigned_at,assigned_by,status,status_reason,merged_into,status_changed_at\n");
+        let mut detections = String::from("name,instrument,start,stop,peak,longitude,latitude\n");
+        for (name, k, status) in [("261021AA", 0, "active"), ("261021AB", 1, "active"), ("261021AC", 2, "retracted"), ("261021AD", 3, "merged")] {
+            names.push_str(&format!("{name},{},a,b,{status},,,\n", time(k)));
+        }
+        for (name, instrument, k) in [
+            ("261021AA", HXMT, 0),
+            ("261021AA", PRIVATE[0], 5),
+            ("261021AB", PRIVATE[0], 1),
+            ("261021AC", PRIVATE[1], 2),
+            ("261021AD", PRIVATE[2], 3),
+        ] {
+            detections.push_str(&format!("{name},{instrument},{0},{0},{0},1.0,2.0\n", time(k)));
+        }
+        fs::write(registry.join("names.csv"), names).unwrap();
+        fs::write(registry.join("detections.csv"), detections).unwrap();
+
+        let run = |public_only: bool| {
+            let out = root.join(if public_only { "public" } else { "internal" });
+            cmd_export(&ExportArgs {
+                catalogs: &catalogs,
+                registry: &registry,
+                data: &root.join("data"),
+                out: &out,
+                public_only,
+                latest: 20,
+            });
+            all_text(&out)
+        };
+        let public = run(true);
+        assert!(public.contains(HXMT) && public.contains("261021AA"));
+        for secret in ["Fermi", "GBM", "SVOM", "GRM", "GECAM", "GRID", "261021AB", "261021AC", "261021AD"] {
+            assert!(!public.contains(secret), "{secret} leaked into the public export");
+        }
+        for k in [1, 2, 3, 5] {
+            assert!(!public.contains(&time(k)), "the time of a private event leaked");
+        }
+        let internal = run(false);
+        for instrument in PRIVATE {
+            assert!(internal.contains(instrument));
+        }
+        let index: Value =
+            serde_json::from_str(&fs::read_to_string(root.join("internal/index.json")).unwrap()).unwrap();
+        let public_flags: Vec<bool> =
+            index["instruments"].as_array().unwrap().iter().map(|i| i["public"].as_bool().unwrap()).collect();
+        assert_eq!(public_flags, vec![true, false, false, false]);
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
