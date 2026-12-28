@@ -69,9 +69,13 @@ def load_unit(roots, t, unit):
     f = find(roots, t, "glg_tte_%s_%s_%02dz_v" % (unit, t.strftime("%y%m%d"), t.hour))
     if f is None:
         return None
-    with fits.open(f) as h:
-        tt = np.asarray(h["EVENTS"].data["TIME"], dtype=np.float64)
-        pha = np.asarray(h["EVENTS"].data["PHA"], dtype=np.int16)
+    try:
+        with fits.open(f) as h:
+            tt = np.asarray(h["EVENTS"].data["TIME"], dtype=np.float64)
+            pha = np.asarray(h["EVENTS"].data["PHA"], dtype=np.int16)
+    except (KeyError, OSError) as e:  # some NaI files have no EVENTS table: same as a missing file
+        print("unreadable, taken as absent:", f, e, file=sys.stderr)
+        return None
     o = np.argsort(tt, kind="stable")
     return tt[o], pha[o]
 
@@ -99,6 +103,8 @@ def mag(lat, lon, alt_m):
 
 
 def main(sig_path, out_path, mirror="/hxmtfs/data/Fermi_GBM", extra=None):
+    # GBM_FEATURE_UNITS="b0 b1" for a BGO-only run: counts match the search, a tenth of the memory
+    used = os.environ.get("GBM_FEATURE_UNITS", " ".join(UNITS)).split()
     roots = [mirror] + ([extra] if extra else [])
     sigs = json.load(open(sig_path))
     cols = ["start", "peak_met", "fa", "count", "mean", "bin_us", "lat", "lon", "alt_km", "mlat", "L",
@@ -115,7 +121,7 @@ def main(sig_path, out_path, mirror="/hxmtfs/data/Fermi_GBM", extra=None):
     for hour, items in sorted(by_hour.items()):
         if saa is None:
             saa = saa_intervals(roots, hour)
-        data = {u: load_unit(roots, hour, u) for u in UNITS}
+        data = {u: load_unit(roots, hour, u) if u in used else None for u in UNITS}
         # Overflow pairs: b0 and b1 both in the overflow channel (PHA 127, > ~40 MeV)
         # within 2 us of each other — a shower crossing both crystals at once.
         pairs = np.empty(0)
