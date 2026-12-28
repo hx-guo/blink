@@ -1,16 +1,19 @@
 //! 候选复核的仪器侧（`blink vet`）。事例流来自 `Chunk::search_events`，CPD 的事例走
 //! `VetSource::particles`（独立的一路数据，不是 GRD 事例上的标志）。
 //!
-//! 逐候选判据是选择链的 S1–S4（OPEN-QUESTIONS 第 42 条）。S5（±10 s 内的邻居数）要看
-//! 整张候选表，不在这里。判据只记值与判中，剔不剔由 `SelectionConfig::vetoes` 定。
+//! 逐候选判据是选择链的 S0–S4（OPEN-QUESTIONS 第 42 条），全部用来剔除。数据不足判不了
+//! 的不剔（`flagged` 为空）。S5（±10 s 内至多 1 个邻居）要看整张候选表，不在这里，应由
+//! `blink catalog` 算。
 
 use crate::types::Event;
 use crate::types::instrument::{Gecam, Satellite};
-use blink_algorithms::selection::SelectionConfig;
+use blink_algorithms::selection::{SelectionConfig, TrainThreshold};
 use blink_algorithms::vet::{Candidate, Check, ParticleHit, VetSource, VetStream};
 use blink_algorithms::{binomial, poisson};
 use blink_core::traits::{Event as _, Instrument};
 
+/// S0：最佳窗长的下限。更窄的格里绝大多数是同一次穿越的同戳事例。
+const MIN_BIN_S: f64 = 1e-5;
 /// S1：簇零假设下名义误报率（每年）的上限，A 档。
 const MAX_CLUSTER_FA: f64 = 1e-5;
 /// S2：已发表 TGF 最佳格 CPD/GRD 计数比的 p99，8 路 CPD、25 路 GRD 时的值。
@@ -110,7 +113,8 @@ impl<S: Satellite> VetSource for Gecam<S> {
             });
             near.count() as f64 / (2.0 * CPD_BASELINE_S) / live
         });
-        vec![
+        let mut checks = vec![
+            ("short_bin", check(get("bin_s"), |s| s < MIN_BIN_S)),
             (
                 "cluster_fa",
                 check(get("fa_m150"), |fa| fa > MAX_CLUSTER_FA),
@@ -122,17 +126,41 @@ impl<S: Satellite> VetSource for Gecam<S> {
                 "cpd_background",
                 check(cpd_rate, |rate| rate > MAX_CPD_RATE),
             ),
-        ]
+        ];
+        if let Some(limit) = S::MAX_ABS_LATITUDE {
+            let latitude = c.position.as_ref().map(|p| p.latitude.abs());
+            checks.push(("high_latitude", check(latitude, |lat| lat > limit)));
+        }
+        checks
     }
-    /// 起步值：哪些判据用来剔除还没有定，`vetoes` 留空。
+    /// 选择链逐条剔除，次序就是链的次序。
+    ///
+    /// 不摘列车：`fa` 过阈的候选里绝大多数是同戳假候选（B 星一天二十万个），它们的邻居数
+    /// 说明不了 TGF 所在时段；成串的剔除由 S5 在接近过 S1 的候选上做。
     fn selection() -> SelectionConfig {
-        SelectionConfig::provisional()
+        let mut vetoes = vec![
+            "short_bin",
+            "cluster_fa",
+            "cpd_excess",
+            "softer_than_background",
+            "one_detector",
+            "cpd_background",
+        ];
+        if S::MAX_ABS_LATITUDE.is_some() {
+            vetoes.push("high_latitude");
+        }
+        SelectionConfig {
+            train_threshold: TrainThreshold::Fixed(u32::MAX),
+            vetoes: vetoes.into_iter().map(String::from).collect(),
+            ..SelectionConfig::provisional()
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::instrument::{SatB, SatC};
 
     #[test]
     fn a_tgf_like_response_is_not_flagged_and_a_particle_one_is() {
@@ -141,6 +169,25 @@ mod tests {
         assert!(cpd_excess_p(20.0, 60.0, 8.0, 25.0) < RESPONSE_P);
         // 停了一块板（GRD 20 路）时，同样的光子配更多的 CPD
         assert!(cpd_excess_p(12.0, 60.0, 8.0, 20.0) > cpd_excess_p(12.0, 60.0, 8.0, 25.0));
+    }
+
+    #[test]
+    fn every_veto_is_a_check_and_missing_data_is_undecided() {
+        fn names<S: Satellite>() -> Vec<&'static str> {
+            let candidate = Candidate {
+                start: 0.0,
+                stop: 1e-4,
+                peak: 0.0,
+                position: None,
+                features: Default::default(),
+            };
+            let checks = Gecam::<S>::checks(&VetStream::new(Vec::new()), &candidate);
+            assert!(checks.iter().all(|(_, check)| check.flagged.is_none()));
+            checks.into_iter().map(|(name, _)| name).collect()
+        }
+        assert_eq!(names::<SatB>(), Gecam::<SatB>::selection().vetoes);
+        assert_eq!(names::<SatC>(), Gecam::<SatC>::selection().vetoes);
+        assert_eq!(names::<SatC>().last(), Some(&"high_latitude"));
     }
 
     #[test]

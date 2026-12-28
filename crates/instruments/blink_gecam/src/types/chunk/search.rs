@@ -200,11 +200,16 @@ pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
                 )),
                 features: Some({
                     let best = candidate.start + candidate.delay;
-                    chunk.best_bin_features(
+                    let mut features = chunk.best_bin_features(
                         &events,
                         best.met(),
                         (best + candidate.bin_size_best).met(),
-                    )
+                    );
+                    features.insert(
+                        "bin_s".to_string(),
+                        candidate.bin_size_best.get::<uom::si::time::second>(),
+                    );
+                    features
                 }),
             })
         })

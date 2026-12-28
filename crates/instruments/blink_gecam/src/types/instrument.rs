@@ -42,6 +42,10 @@ pub trait Satellite:
     ///   代价是整块板的假信号在 C 星上分不出来，只挡得住单路的。
     const GRB_GROUPS: &'static [&'static [u8]];
 
+    /// 星下点 |纬度| 的上限（度）。C 星在此以上过链的候选有闪电覆盖的一个也没有关联上，
+    /// 不收；A/B 的轨道到不了，不设。
+    const MAX_ABS_LATITUDE: Option<f64>;
+
     /// 探头所在的组；不在表里的探头号返回 `None`。
     fn grb_group(detector_id: u8) -> Option<usize> {
         Self::GRB_GROUPS
@@ -101,6 +105,7 @@ macro_rules! satellite {
             &[4, 15, 17, 19, 22],
             &[5, 8, 10, 21, 24],
         ];
+        const MAX_ABS_LATITUDE: Option<f64> = None;
     };
     (@subdirs (upper)) => {
         const GRD_SUBDIR: &'static str = "GRD_EVT";
@@ -108,6 +113,7 @@ macro_rules! satellite {
         const POSATT_SUBDIR: &'static str = "POSATT";
         const GRB_GROUPS: &'static [&'static [u8]] =
             &[&[1, 4], &[2, 5], &[3, 6], &[7, 10], &[8, 11], &[9, 12]];
+        const MAX_ABS_LATITUDE: Option<f64> = Some(38.0);
     };
 }
 
