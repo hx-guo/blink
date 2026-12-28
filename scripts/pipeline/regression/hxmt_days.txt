@@ -1,0 +1,9 @@
+# day         why
+2017-09-29    22 hours excluded for the shifted energy threshold (nonstandard_config)
+2018-04-16    ordinary day; electron beam at 15:48:57
+2022-10-09    GRB 221009A: the instrument saturated, thousands of dead-time gaps
+2023-04-10    GRB 230410B at 04:31:20, three candidates removed by the GRB rule
+2023-08-31    the boxes turn on one after another at 08:02:32 (live time per box)
+2024-05-11    geomagnetic storm: precipitating particles, high and variable background
+2026-01-23    a false second mark in the telemetry (stime off by 1.5e9 s)
+2026-06-28    GPS pulse lost for hours: anchors far apart, the slowest kind of day
