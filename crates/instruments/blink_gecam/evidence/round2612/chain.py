@@ -46,3 +46,11 @@ for t in sorted(truth - surv):
 with gzip.open("ana/%s_%s_selected.csv.gz" % (tag, sat), "wt") as f:
     w = csv.DictWriter(f, list(rows[0])); w.writeheader(); w.writerows([rows[i] for i in np.flatnonzero(m)])
 print("selected rows", m.sum())
+# the catalogue (DECISIONS 7, 8): fa_m <= 1e-5 after S1..S5; GECAM-C also |latitude| <= 38 deg
+lat = np.abs(F("lat")); keep = m & A; print("catalogue: chain and fa_m <= 1e-5: %d" % keep.sum())
+if sat == "c":
+    hi = keep & (lat > 38); keep &= ~hi
+    print("  removed at |latitude| > 38 deg: %d (published among them %d) -> %d" % (hi.sum(), len(set(tgf[hi]) - {""}), keep.sum()))
+print("  published in the catalogue %d of %d" % (len(set(tgf[keep]) - {""}), NT))
+with gzip.open("ana/%s_%s_catalog.csv.gz" % (tag, sat), "wt") as f:
+    w = csv.DictWriter(f, list(rows[0])); w.writeheader(); w.writerows([rows[i] for i in np.flatnonzero(keep)])
