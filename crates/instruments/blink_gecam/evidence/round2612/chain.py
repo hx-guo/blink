@@ -46,11 +46,39 @@ for t in sorted(truth - surv):
 with gzip.open("ana/%s_%s_selected.csv.gz" % (tag, sat), "wt") as f:
     w = csv.DictWriter(f, list(rows[0])); w.writeheader(); w.writerows([rows[i] for i in np.flatnonzero(m)])
 print("selected rows", m.sum())
-# the catalogue (DECISIONS 7, 8): fa_m <= 1e-5 after S1..S5; GECAM-C also |latitude| <= 38 deg
-lat = np.abs(F("lat")); keep = m & A; print("catalogue: chain and fa_m <= 1e-5: %d" % keep.sum())
-if sat == "c":
-    hi = keep & (lat > 38); keep &= ~hi
-    print("  removed at |latitude| > 38 deg: %d (published among them %d) -> %d" % (hi.sum(), len(set(tgf[hi]) - {""}), keep.sum()))
-print("  published in the catalogue %d of %d" % (len(set(tgf[keep]) - {""}), NT))
-with gzip.open("ana/%s_%s_catalog.csv.gz" % (tag, sat), "wt") as f:
-    w = csv.DictWriter(f, list(rows[0])); w.writeheader(); w.writerows([rows[i] for i in np.flatnonzero(keep)])
+# The catalogue: the whole chain with S1 at fa_m <= 1e-5, |latitude| <= 38 deg on GECAM-C, then the GRB rule on what is left.
+# A criterion whose data are missing removes nothing; those candidates are counted and marked in `undecided`.
+import json, os
+nocpd = ~(F("cpd_live") > 0) | ~np.isfinite(F("cpd_core"))
+UND = {"cpd_excess": nocpd, "softer_than_background": ~(F("bg_n") > 0), "one_detector": np.array([not r["window"] for r in rows]), "cpd_background": ~np.isfinite(env)}
+C = [("position", ~S["pos"]), ("cluster_fa", ~(fa <= -5)), ("cpd_excess", ~S["S2 CPD"]), ("softer_than_background", ~S["S3 soft"]), ("one_detector", ~S["S3b det"]), ("cpd_background", ~S["S4 CPD bg"]), ("neighbors_10s", ~S["S5 isolated"])]
+if sat == "c": C.append(("high_latitude", np.abs(F("lat")) > 38))
+ev = {}
+for p in glob.glob("ana/%s_%s_ev_?.csv.gz" % (tag, sat)):
+    with gzip.open(p, "rt") as f: ev.update({r["start"]: r for r in csv.DictReader(f)})
+def grb(r):
+    e = ev.get(r["start"])
+    if e is None or not float(e["gap"]) <= .01: return None
+    return float(e["z"]) > 5 and float(e["share"]) < .6
+if ev:
+    g = [grb(r) for r in rows]; C.append(("grb", np.array([x is True for x in g]))); UND["grb"] = np.array([x is None for x in g])
+keep = np.ones(len(rows), bool); reason = np.full(len(rows), "", object); steps = []
+npub = lambda q: len(set(tgf[q]) - {""})
+total, wide = sum(int(r["rows"]) for r in led), sum(int(r["rows10"]) for r in led)
+for k, bad in C:
+    x = keep & bad; reason[x] = k; keep &= ~bad; u = keep & UND.get(k, np.zeros(len(rows), bool))
+    steps.append({"criterion": k, "removed": int(x.sum()), "left": int(keep.sum()), "published_left": npub(keep), "undecided_kept": int(u.sum())})
+man = {"instrument": "GECAM-" + sat.upper(), "tag": tag, "days": nd, "searched_seconds": sum(sec.values()), "pool": total,
+       "short_bin": {"criterion": "best window >= 10 us", "removed": total - wide, "left": wide},
+       "not_in_table": {"what": "fa_m > 10 per year, no background estimate or no position; counted with cluster_fa, not listed in the rejected table", "removed": wide - len(rows)},
+       "listed": len(rows), "published_listed": NT, "steps": steps, "grb_applied": bool(ev), "catalog": int(keep.sum()), "published_in_catalog": npub(keep)}
+json.dump(man, open("ana/%s_%s_manifest.json" % (tag, sat), "w"), indent=1)
+cols = [c for c in rows[0] if c != "window"]
+def undecided(i): return " ".join(k for k, u in UND.items() if u[i])
+for name, q in (("catalog", keep), ("rejected", ~keep)):
+    with gzip.open("ana/%s_%s_%s.csv.gz" % (tag, sat, name), "wt") as f:
+        w = csv.writer(f); w.writerow(cols + ["undecided"] + (["reason"] if name == "rejected" else []))
+        for i in np.flatnonzero(q): w.writerow([rows[i][c] for c in cols] + [undecided(i)] + ([reason[i]] if name == "rejected" else []))
+print("catalogue: pool %d, short_bin removed %d, not listed %d" % (total, total - wide, wide - len(rows)))
+for x in steps: print("  %(criterion)-24s removed %(removed)7d -> %(left)6d, published %(published_left)3d, undecided kept %(undecided_kept)d" % x)
+if not ev: print("  no ev files: the GRB rule has not been applied")
