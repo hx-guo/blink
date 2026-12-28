@@ -6,3 +6,4 @@
 //! `OPEN-QUESTIONS.md`。
 pub mod io;
 pub mod types;
+pub mod vet;
