@@ -1,7 +1,7 @@
 # Settings of a frozen Fermi/GBM run. Edit, then `run.sh setup`. Every script here reads this file,
 # so search and vet always see the same options.
 RUN=/scratchfs2/gecam/guohx/round2612/gbm/frozen     # run directory
-BLINK=/scratchfs2/gecam/guohx/round2612/gbm/blink    # release binary of the frozen commit
+BLINK=/scratchfs2/gecam/guohx/round2612/gbm/blink_vet  # release binary of the frozen commit
 MIRROR=/hxmtfs/data/Fermi_GBM                        # 2012-11 .. 2020-12 (BGO hourly TTE)
 EXTRA=/scratchfs2/gecam/guohx/team2610/gbm/gbm_extra # poshist files missing on the mirror
 FIRST=2012-11-01
