@@ -99,6 +99,11 @@ impl<S: Satellite> blink_core::traits::Chunk for Chunk<S> {
                 self.cpd_file.as_ref().map_or(0, CpdFile::stub_tables) as f64,
             ),
             ("n_events", self.evt_file.len() as f64),
+            // 截断文件的 GTI 仍写整小时；没有事例的那部分已从活时间扣掉
+            (
+                "gti_seconds_without_events",
+                self.evt_file.gti_seconds_without_events(),
+            ),
             ("n_posatt_samples", self.posatt_file.len() as f64),
             // 地心距落在物理高度带之外而剔掉的位姿行。0 是常态；整小时全零
             // （GECAM-C 2022-08-03 .. 08-11 实测）会让它等于原始行数。

@@ -38,6 +38,8 @@ pub struct EvtFile<S: Satellite> {
     slots: usize,
     /// 零行零列的空壳路数。
     stub_detectors: usize,
+    /// GTI 里没有事例、已扣掉的秒数。
+    gti_seconds_without_events: f64,
 }
 
 /// 硬度分界能量。取已发表 GECAM TGF 目录 `HardnessRatio_200keV` 同一个分界，
@@ -89,7 +91,7 @@ impl<S: Satellite> EvtFile<S> {
             .ladder(MIN_ENERGY_KEV)
             .map_err(|error| Error::InvalidData(format!("{path}: {error}")))?;
         let channels = ChannelWindow::new(ladder.min_channel, ladder.length);
-        let gti = GtiHdu::from_fptr(&fptr)?;
+        let mut gti = GtiHdu::from_fptr(&fptr)?;
 
         let hard_channel = ebounds
             .ladder(HARD_ENERGY_KEV)
@@ -121,6 +123,9 @@ impl<S: Satellite> EvtFile<S> {
             )));
         }
 
+        let gti_seconds_without_events =
+            gti.remove_empty_seconds(detectors.iter().flat_map(EventsHdu::times));
+
         let time_reversals = detectors
             .iter()
             .map(EventsHdu::time_reversals)
@@ -134,7 +139,13 @@ impl<S: Satellite> EvtFile<S> {
             hard_channel,
             slots: count as usize,
             stub_detectors,
+            gti_seconds_without_events,
         })
+    }
+
+    /// GTI 写着有、实际没有任何事例的秒数，已从好时间里扣掉。
+    pub fn gti_seconds_without_events(&self) -> f64 {
+        self.gti_seconds_without_events
     }
 
     /// 本文件的事例准入道号窗。搜索一律用它，不要用编译期常量。

@@ -35,6 +35,10 @@ impl<S: Satellite> EventsHdu<S> {
         })
     }
 
+    pub(super) fn times(&self) -> impl Iterator<Item = f64> + '_ {
+        self.time.iter().copied()
+    }
+
     pub(super) fn len(&self) -> usize {
         self.time.len()
     }

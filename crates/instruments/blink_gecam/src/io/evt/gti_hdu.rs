@@ -22,6 +22,61 @@ impl GtiHdu {
         })
     }
 
+    /// 把没有任何事例的整秒从好时间里扣掉，返回扣掉的秒数。
+    ///
+    /// 截断的文件里 GTI 仍写整小时，照单全收会把没有数据的时间算成曝光。各路合起来
+    /// 每秒至少有上千个事例，连着两个整秒一个事例都没有只能是没有数据。空的整秒不足
+    /// 两个连着时什么也不改，正常文件的 GTI 因此逐位不变。
+    pub fn remove_empty_seconds(&mut self, times: impl Iterator<Item = f64>) -> f64 {
+        let Some(origin) = self.start.iter().copied().reduce(f64::min) else {
+            return 0.0;
+        };
+        let origin = origin.floor();
+        let end = self.stop.iter().copied().fold(origin, f64::max);
+        let mut occupied = vec![false; (end - origin).ceil().max(0.0) as usize + 1];
+        for time in times {
+            let second = (time - origin).floor();
+            if second >= 0.0
+                && let Some(flag) = occupied.get_mut(second as usize)
+            {
+                *flag = true;
+            }
+        }
+        let mut gaps: Vec<(f64, f64)> = Vec::new();
+        let mut first = 0;
+        while first < occupied.len() {
+            let mut last = first;
+            while last < occupied.len() && !occupied[last] {
+                last += 1;
+            }
+            if last - first >= 2 {
+                gaps.push((origin + first as f64, origin + last as f64));
+            }
+            first = last + 1;
+        }
+        if gaps.is_empty() {
+            return 0.0;
+        }
+        let before = self.seconds_within(f64::NEG_INFINITY, f64::INFINITY);
+        let (mut start, mut stop) = (Vec::new(), Vec::new());
+        for (&from, &to) in self.start.iter().zip(&self.stop) {
+            let mut cursor = from;
+            for &(gap_from, gap_to) in gaps.iter().filter(|gap| gap.1 > from && gap.0 < to) {
+                if gap_from > cursor {
+                    start.push(cursor);
+                    stop.push(gap_from);
+                }
+                cursor = gap_to;
+            }
+            if cursor < to {
+                start.push(cursor);
+                stop.push(to);
+            }
+        }
+        (self.start, self.stop) = (start, stop);
+        before - self.seconds_within(f64::NEG_INFINITY, f64::INFINITY)
+    }
+
     /// `time` 是否落在某个 GTI 段内（闭区间，与 `seconds_within` 同一口径）。
     /// 段数只有个位数，线性扫描即可。
     pub fn contains(&self, time: f64) -> bool {
@@ -103,6 +158,27 @@ mod tests {
         assert!(!hour.contains(1000.4));
         assert!(!hour.contains(2499.5));
         assert!(hour.contains(3000.0));
+    }
+
+    #[test]
+    fn seconds_without_any_event_are_taken_out() {
+        // 0..100 s 的段里只有 10.x .. 19.x 与 50.x 有事例
+        let mut hour = gti(&[(0.5, 100.0), (200.0, 203.0)]);
+        let times = (10..20).chain([50, 200, 202]).map(|s| s as f64 + 0.3);
+        let removed = hour.remove_empty_seconds(times);
+        assert_eq!(hour.start, vec![10.0, 50.0, 200.0]);
+        assert_eq!(hour.stop, vec![20.0, 51.0, 203.0]);
+        assert_eq!(removed, 102.5 - 14.0);
+    }
+
+    #[test]
+    fn a_single_empty_second_leaves_the_segments_untouched() {
+        let mut hour = gti(&[(0.5, 4.5)]);
+        assert_eq!(
+            hour.remove_empty_seconds([0.6, 1.2, 3.3, 4.1].into_iter()),
+            0.0
+        );
+        assert_eq!((hour.start, hour.stop), (vec![0.5], vec![4.5]));
     }
 
     #[test]

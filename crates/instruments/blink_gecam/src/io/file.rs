@@ -38,15 +38,31 @@ fn version_of(name: &str, prefix: &str) -> Option<u32> {
     rest.parse().ok()
 }
 
+/// 版本的选择：在**不比最大文件小 1% 以上**的版本里取版本号最高的。
+///
+/// 不能只取最高版本。归档里有一批后来重处理的版本是截断的，GTI 却仍写着整小时：
+/// GECAM-B 2021-06-21 22 时 v02 是 3463 MB、v03 只有 176 MB（190 s 数据，GTI 3699 s），
+/// 有的高版本甚至只剩空壳。B 星 32,300 小时里有 1,162 小时如此（A 星 9、C 星 27）。
+/// 抽查过的小时里，大文件的有效秒数都更多，且没有重复行。见 OPEN-QUESTIONS 第 46 条。
 fn find_latest_version(dir: &PathBuf, prefix: &str) -> Result<PathBuf, std::io::Error> {
     // 目录里混着 `*_quality.json`，`version_of` 只认 `..._v<数字>.fits`
-    fs::read_dir(dir)?
+    let versions: Vec<(u32, String, u64)> = fs::read_dir(dir)?
         .filter_map(|entry| entry.ok())
-        .map(|entry| entry.file_name().to_string_lossy().to_string())
-        .filter_map(|name| version_of(&name, prefix).map(|version| (version, name)))
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let version = version_of(&name, prefix)?;
+            // 归档里可能是符号链接，要取它指向的文件的大小
+            let size = fs::metadata(entry.path()).ok()?.len();
+            Some((version, name, size))
+        })
+        .collect();
+    let largest = versions.iter().map(|(_, _, size)| *size).max().unwrap_or(0);
+    versions
+        .into_iter()
+        .filter(|(_, _, size)| *size as f64 >= 0.99 * largest as f64)
         // 版本相同时按文件名取最后一个，只为了结果可复现
         .max()
-        .map(|(_, name)| dir.join(name))
+        .map(|(_, name, _)| dir.join(name))
         .ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -132,6 +148,17 @@ mod tests {
 
         let found = find_latest_version(&dir, "gbg_evt_220615_07").unwrap();
         assert_eq!(found.file_name().unwrap(), "gbg_evt_220615_07_v02.fits");
+    }
+
+    /// 高版本被截断时要退回完整的那一版；大小相当时仍取高版本。
+    #[test]
+    fn a_truncated_reprocessing_does_not_replace_the_full_file() {
+        let dir = scratch("truncated");
+        fs::write(dir.join("gbg_evt_210621_22_v00.fits"), vec![0u8; 1000]).unwrap();
+        fs::write(dir.join("gbg_evt_210621_22_v01.fits"), vec![0u8; 995]).unwrap();
+        fs::write(dir.join("gbg_evt_210621_22_v02.fits"), vec![0u8; 50]).unwrap();
+        let found = find_latest_version(&dir, "gbg_evt_210621_22").unwrap();
+        assert_eq!(found.file_name().unwrap(), "gbg_evt_210621_22_v01.fits");
     }
 
     /// 2021 年有一批文件把时间字段写成 HHMMSS。GECAM-B 上有 102 个小时只有这
