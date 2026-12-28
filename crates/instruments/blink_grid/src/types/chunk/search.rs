@@ -355,6 +355,7 @@ pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
                 acd: None,
                 // 暂未填：天格 4 路，方向分析的收益还没评估，见 blink_core::DetectorCounts
                 detectors: None,
+                features: None,
             })
         })
         .collect::<Vec<_>>();

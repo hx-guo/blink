@@ -121,6 +121,7 @@ pub(super) fn search(chunk: &Chunk) -> Vec<Signal<Event>> {
                 acd: None,
                 // 暂未填：GRM 3 路，方向分析的收益还没评估，见 blink_core::DetectorCounts
                 detectors: None,
+                features: None,
             })
         })
         .collect::<Vec<_>>();

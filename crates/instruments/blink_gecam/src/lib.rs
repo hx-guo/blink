@@ -6,3 +6,4 @@
 //! 一个 crate，按 [`types::instrument::Satellite`] 类型参数分星。
 pub mod io;
 pub mod types;
+pub mod vet;
