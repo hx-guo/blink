@@ -61,6 +61,26 @@ impl Chunk {
         events
     }
 
+    /// `live_events` 再补上本小时收尾处的事例。归档的小时文件在整点前 1 s 收尾，那 1 s 只在
+    /// 下一小时文件的引导段里；不补的话，整点附近候选的本底窗会空出 1 s。`next` 为下一小时。
+    pub(crate) fn live_events_to_hour_end(&self, next: Option<&Chunk>) -> Vec<Event> {
+        let mut events = self.live_events();
+        if let Some(next) = next {
+            let own_end = self
+                .live_segments()
+                .last()
+                .map_or(self.span[0].met(), |s| s.1);
+            append_tail(
+                &mut events,
+                next.live_stream().events,
+                own_end,
+                self.span[1].met(),
+                |e| e.time().met(),
+            );
+        }
+        events
+    }
+
     /// 本小时内的活时间段 (start, stop)，MET 秒
     pub fn live_segments(&self) -> Vec<(f64, f64)> {
         clip(
@@ -92,6 +112,21 @@ impl Chunk {
         }
         samples
     }
+}
+
+/// 把 `tail` 里时刻在 `(own_end, hour_end)` 的接到 `events` 后面。自己文件覆盖到的
+/// 时段一律用自己的，两个文件重叠处不会重复。
+fn append_tail<E>(
+    events: &mut Vec<E>,
+    tail: Vec<E>,
+    own_end: f64,
+    hour_end: f64,
+    met: impl Fn(&E) -> f64,
+) {
+    events.extend(tail.into_iter().filter(|e| {
+        let t = met(e);
+        t > own_end && t < hour_end
+    }));
 }
 
 /// 各段截到 `[from, to]`，空段去掉。相邻小时文件重叠 100 s，不截会重复计时。
@@ -154,7 +189,17 @@ pub(super) fn split_at_dropouts(
 
 #[cfg(test)]
 mod tests {
-    use super::{clip, split_at_dropouts};
+    use super::{append_tail, clip, split_at_dropouts};
+
+    #[test]
+    fn the_last_second_comes_from_the_next_file_once() {
+        // 自己的文件到 3599.0；下一小时文件从 3500 起，两者在 3500–3599 重叠
+        let mut events: Vec<f64> = (0..3600).map(f64::from).collect();
+        let next: Vec<f64> = (7000..7400).map(|k| f64::from(k) * 0.5).collect();
+        append_tail(&mut events, next, 3599.0, 3600.0, |&t| t);
+        assert_eq!(events.len(), 3601);
+        assert_eq!(events[3599..], [3599.0, 3599.5]);
+    }
 
     #[test]
     fn dense_stream_keeps_the_segment_whole() {
