@@ -33,9 +33,9 @@ fetch() {
   export URL_DAY=$url
   xargs -P "$STREAMS" -I{} bash -c '
     [ -f {} ] && exit 0
-    want=$(curl -sfI -m 60 --retry 3 "$URL_DAY{}" | tr -d "\r" | awk "tolower(\$1)==\"content-length:\"{print \$2}")
+    want=$(curl -sfI -m 60 --retry 3 "${URL_DAY}{}" | tr -d "\r" | awk "tolower(\$1)==\"content-length:\"{print \$2}")
     [ -n "$want" ] || exit 1
-    curl -sf --retry 3 -m 1200 -C - -o {}.part "$URL_DAY{}"
+    curl -sf --retry 3 -m 1200 -C - -o {}.part "${URL_DAY}{}"
     have=$(stat -c %s {}.part 2>/dev/null || echo 0)
     [ "$have" -eq "$want" ] && mv {}.part {} && exit 0
     [ "$have" -gt "$want" ] && rm {}.part
@@ -45,7 +45,10 @@ fetch() {
 }
 
 submit() {
-  local q; q=$(hep_q -u "$USER"); grep -q 'jobs;' <<< "$q" || return
+  local q; q=$(hep_q -u "$USER" 2>&1)
+  # an answer that is incomplete would make running days look absent and submit them twice
+  [ "$(grep -cE '^[0-9]+\.[0-9]+ ' <<< "$q")" -eq "$(sed -nE 's/^([0-9]+) jobs;.*/\1/p' <<< "$q" | head -1)" ] 2>/dev/null || return
+  grep -q ERROR <<< "$q" && return
   for d in $(days); do
     finished "$d" && continue
     staged "$d" || continue
