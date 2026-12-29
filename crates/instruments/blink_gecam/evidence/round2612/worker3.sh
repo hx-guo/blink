@@ -12,6 +12,7 @@ END=$(( $(date +%s) + 20*3600 ))   # no new day in the last 4 h of the 24 h limi
 echo "worker $TAG $(hostname) start $(date +%FT%T)"
 while read -r INST DAY REST; do
   [ $(date +%s) -gt $END ] && break
+  [ $INST = gecam-a ] && [ $(date +%s) -gt $((END - 11*3600)) ] && continue   # up to 14 h a day: only in the first 9 h
   D=${DAY//-/}; Y=${DAY:0:4}; M=${DAY:5:2}; O=$RUN/$INST; mkdir -p $O
   [ -e $O/$D.tar ] && continue
   grep -qx $D $O/merged.txt 2>/dev/null && continue   # already in a bundle

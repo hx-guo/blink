@@ -5,11 +5,17 @@ then fills the queue up to 15 jobs: todo.txt first, then missing patch hours, th
 import collections, glob, json, os, re, shutil, subprocess, sys, tarfile
 R = "/scratchfs2/gecam/guohx/round2612/gecam/"; os.chdir(R); DRY = "--dry" in sys.argv
 HEP = "/afs/ihep.ac.cn/soft/common/sysgroup/hep_job/bin/"; BIN = R + "bin/blink_w4"; CAP = 15
-HOURS = {"s": .7, "m": .9, "l": 3., "x": 1.}; PLACES = {"s": 12000, "m": 18000, "l": 24000, "x": 36000}
-MEM = json.load(open("mem.json")) if os.path.exists("mem.json") else dict(PLACES)
+HOURS = {"s": .7, "m": .7, "l": .9, "x": 2.5, "a": 5.}; PLACES = {"s": 12000, "m": 18000, "l": 24000, "x": 36000, "a": 30000}
+MEM = dict(PLACES)
+if os.path.exists("mem.json"): MEM.update(json.load(open("mem.json")))
 run = lambda *a: subprocess.run([HEP + a[0], *a[1:]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True).stdout
 q = run("hep_q", "-u", "guohx")
-if "jobs;" not in q: sys.exit("hep_q output incomplete, nothing done")
+# The scheduler drops out at times: a short list would make live jobs look dead. Two complete, equal answers are needed.
+import time
+ids = lambda q: {l.split()[0] for l in q.splitlines() if re.match(r"\d+\.\d+\s", l) and R in l}
+time.sleep(20); q2 = run("hep_q", "-u", "guohx")
+if any("jobs;" not in x or "ERROR" in x or "can not connect" in x for x in (q, q2)): sys.exit("hep_q output incomplete, nothing done")
+if ids(q) != ids(q2): sys.exit("two hep_q answers differ, nothing done, run again: %s" % sorted(ids(q) ^ ids(q2)))
 mine = set(open("jobids.txt").read().split()); jobs = []; lost = []   # id, state, script, args
 for l in q.splitlines():
     w = l.split()
@@ -78,7 +84,7 @@ for p in glob.glob("run_w1/*/*.tar"):
             if m.name.endswith("_hours.json"): done.add((i, d))
             if m.name.endswith("bin.txt") and t.extractfile(m).read().strip() == b"blink_w4": w4.add((i, d))
 busy = {tuple(p.split("/")[1:]) for p in glob.glob("run_w1/*/*.part")}; busy = {(i, d[:8]) for i, d in busy}
-T = {g: [(a, b.replace("-", "")) for a, b in (l.split()[:2] for l in open("tasks_%s.txt" % g))] for g in "smlx"}
+T = {g: [(a, b.replace("-", "")) for a, b in (l.split()[:2] for l in open("tasks_%s.txt" % g))] for g in "smlxa"}
 left = {g: [k for k in T[g] if k not in done] for g in T}; n_left = sum(map(len, left.values()))
 print("days left", {g: len(v) for g, v in left.items()}, "of", sum(map(len, T.values())), {s: sum(k[0] == s for v in left.values() for k in v) for s in ("gecam-a", "gecam-b", "gecam-c")})
 x_old = any(j[2] == "worker2.sh" for j in jobs)
@@ -120,6 +126,6 @@ while len(jobs) < CAP and ok:
     G = [g for g in left if free[g] > count(g) - len([1 for j in jobs if j[2] == "worker.sh" and j[3][-1][0] == g]) and not (g == "x" and x_old)]
     if not G: break
     g = max(G, key=lambda g: free[g] * HOURS[g] / (count(g) + 1)); serial()
-    ok = submit(MEM[g], 1, "w_%s%d" % (g, n), "worker3.sh", [BIN, R + "tasks_%s.txt" % g, "%s%d" % (g, n)])
+    ok = submit(MEM[g], 1, "w_%s%d" % (g, n), "worker3.sh", [BIN, R + ("run_a.txt" if g == "a" else "tasks_%s.txt" % g), "%s%d" % (g, n)])
 print("jobs", len(jobs), collections.Counter(j[2] + ":" + j[3][-1][0] if j[2].startswith("worker") else j[2] for j in jobs), "todo", len(todo), "files", sum(len(f) + len(d) for _, d, f in os.walk(".")))
 if not n_left and not any(miss.values()) and not patching: print("ALL DONE: go on with final.sh")
