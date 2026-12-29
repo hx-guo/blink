@@ -5,7 +5,8 @@ then fills the queue up to 15 jobs: todo.txt first, then missing patch hours, th
 import collections, glob, json, os, re, shutil, subprocess, sys, tarfile
 R = "/scratchfs2/gecam/guohx/round2612/gecam/"; os.chdir(R); DRY = "--dry" in sys.argv
 HEP = "/afs/ihep.ac.cn/soft/common/sysgroup/hep_job/bin/"; BIN = R + "bin/blink_w4"; CAP = 15
-HOURS = {"s": .7, "m": .7, "l": .9, "x": 2.5, "a": 5.}; PLACES = {"s": 12000, "m": 18000, "l": 24000, "x": 36000, "a": 30000}
+HOURS = {"s": .7, "m": .7, "l": .9, "x": 2.5, "a": 5., "h": 30.}; PLACES = {"s": 12000, "m": 18000, "l": 24000, "x": 36000, "a": 30000, "h": 36000}
+LONG = "axh"   # groups submitted with -wt mid (100 h for hxmt; the default is 24 h)
 MEM = dict(PLACES)
 if os.path.exists("mem.json"): MEM.update(json.load(open("mem.json")))
 run = lambda *a: subprocess.run([HEP + a[0], *a[1:]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True).stdout
@@ -34,6 +35,14 @@ for p in glob.glob("run_w1/*/*.part"):
     w = open(p).read().split()
     if w[:1] == ["running"] and w[1] not in tags:
         print("day of a dead job freed:", p, w[1])
+        hours = (time.time() - time.mktime(time.strptime(w[3][:19], "%Y-%m-%dT%H:%M:%S"))) / 3600
+        if hours > 4:   # it did not fit into 24 h: group h, or it would be killed again and again
+            i, d = p.split("/")[1], os.path.basename(p)[:8]; line = "%s %s-%s-%s" % (i, d[:4], d[4:6], d[6:]); print("  to group h:", line)
+            if not DRY:
+                if line not in open("tasks_h.txt").read().splitlines(): open("tasks_h.txt", "a").write(line + "\n")
+                for f in ("tasks_s.txt", "tasks_m.txt", "tasks_l.txt", "tasks_x.txt", "tasks_a.txt", "run_a.txt"):   # new file, running workers keep the old one
+                    old = open(f).readlines(); new = [l for l in old if " ".join(l.split()[:2]) != line]
+                    if new != old: open(f + ".tmp", "w").writelines(new); os.replace(f + ".tmp", f)
         if not DRY: os.remove(p)
     elif w[:1] == ["FAILED"]: print("FAILED:", p, " ".join(w)[:200])
 # merged.txt first, whatever is running: worker3.sh skips the days listed in it
@@ -84,7 +93,7 @@ for p in glob.glob("run_w1/*/*.tar"):
             if m.name.endswith("_hours.json"): done.add((i, d))
             if m.name.endswith("bin.txt") and t.extractfile(m).read().strip() == b"blink_w4": w4.add((i, d))
 busy = {tuple(p.split("/")[1:]) for p in glob.glob("run_w1/*/*.part")}; busy = {(i, d[:8]) for i, d in busy}
-T = {g: [(a, b.replace("-", "")) for a, b in (l.split()[:2] for l in open("tasks_%s.txt" % g))] for g in "smlxa"}
+T = {g: [(a, b.replace("-", "")) for a, b in (l.split()[:2] for l in open("tasks_%s.txt" % g))] for g in "smlxah"}
 left = {g: [k for k in T[g] if k not in done] for g in T}; n_left = sum(map(len, left.values()))
 print("days left", {g: len(v) for g, v in left.items()}, "of", sum(map(len, T.values())), {s: sum(k[0] == s for v in left.values() for k in v) for s in ("gecam-a", "gecam-b", "gecam-c")})
 x_old = any(j[2] == "worker2.sh" for j in jobs)
@@ -96,9 +105,9 @@ later = {k for g, v in left.items() for k in v if k not in busy and not (g == "x
 miss = {c: [l for l in open("patch_%s.txt" % c) if (l.split()[0], l.split()[1].replace("-", "")) not in have | w4 | later] for c in "smx"}
 patching = [j for j in jobs if j[2] == "patch_hours.sh"]
 print("patch days left", {c: len(v) for c, v in miss.items()}, "running", [j[3][-1] for j in patching])
-def submit(mem, cpu, log, script, args):
+def submit(mem, cpu, log, script, args, wt=()):
     if DRY: print("would submit", mem, log, script, args); jobs.append(("0", "I", script, args)); return True
-    o = run("hep_sub", "-g", "hxmt", "-cpu", str(cpu), "-mem", str(mem), "-o", "logs/%s.out" % log, "-e", "logs/%s.err" % log, R + script, "-argu", *args)
+    o = run("hep_sub", "-g", "hxmt", *wt, "-cpu", str(cpu), "-mem", str(mem), "-o", "logs/%s.out" % log, "-e", "logs/%s.err" % log, R + script, "-argu", *args)
     m = re.search(r"cluster (\d+)\.", o)
     if not m: print("submit failed:", log, o[:200]); return False
     open("jobids.txt", "a").write(m[1] + "\n"); jobs.append((m[1], "I", script, args)); print("submitted", m[1], log, mem); return True
@@ -126,6 +135,6 @@ while len(jobs) < CAP and ok:
     G = [g for g in left if free[g] > count(g) - len([1 for j in jobs if j[2] == "worker.sh" and j[3][-1][0] == g]) and not (g == "x" and x_old)]
     if not G: break
     g = max(G, key=lambda g: free[g] * HOURS[g] / (count(g) + 1)); serial()
-    ok = submit(MEM[g], 1, "w_%s%d" % (g, n), "worker3.sh", [BIN, R + ("run_a.txt" if g == "a" else "tasks_%s.txt" % g), "%s%d" % (g, n)])
+    ok = submit(MEM[g], 1, "w_%s%d" % (g, n), "worker3.sh", [BIN, R + ("run_a.txt" if g == "a" else "tasks_%s.txt" % g), "%s%d" % (g, n)], ("-wt", "mid") if g in LONG else ())
 print("jobs", len(jobs), collections.Counter(j[2] + ":" + j[3][-1][0] if j[2].startswith("worker") else j[2] for j in jobs), "todo", len(todo), "files", sum(len(f) + len(d) for _, d, f in os.walk(".")))
 if not n_left and not any(miss.values()) and not patching: print("ALL DONE: go on with final.sh")
