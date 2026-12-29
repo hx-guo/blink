@@ -134,7 +134,7 @@ while len(jobs) < CAP and ok:
     free = {g: len([k for k in left[g] if k not in busy]) for g in left}
     G = [g for g in left if free[g] > count(g) - len([1 for j in jobs if j[2] == "worker.sh" and j[3][-1][0] == g]) and not (g == "x" and x_old)]
     if not G: break
-    g = max(G, key=lambda g: free[g] * HOURS[g] / (count(g) + 1)); serial()
+    g = "h" if "h" in G else max(G, key=lambda g: free[g] * HOURS[g] / (count(g) + 1)); serial()   # h first: the longest days
     ok = submit(MEM[g], 1, "w_%s%d" % (g, n), "worker3.sh", [BIN, R + ("run_a.txt" if g == "a" else "tasks_%s.txt" % g), "%s%d" % (g, n)], ("-wt", "mid") if g in LONG else ())
 print("jobs", len(jobs), collections.Counter(j[2] + ":" + j[3][-1][0] if j[2].startswith("worker") else j[2] for j in jobs), "todo", len(todo), "files", sum(len(f) + len(d) for _, d, f in os.walk(".")))
 if not n_left and not any(miss.values()) and not patching: print("ALL DONE: go on with final.sh")
