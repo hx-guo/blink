@@ -140,6 +140,26 @@ impl<S: Satellite> blink_core::traits::Chunk for Chunk<S> {
             ("time_reversals", reversals.count as f64),
             ("max_time_reversal", reversals.max_magnitude),
         ];
+        // 只在有时间丢失的事例时写，其余小时的账本不变
+        let cpd_without_time = self
+            .cpd_file
+            .as_ref()
+            .map_or(0, CpdFile::events_without_time);
+        for (name, value) in [
+            (
+                "events_without_time",
+                self.evt_file.events_without_time() as f64,
+            ),
+            (
+                "gti_seconds_without_time",
+                self.evt_file.gti_seconds_without_time(),
+            ),
+            ("cpd_events_without_time", cpd_without_time as f64),
+        ] {
+            if value > 0.0 {
+                diagnostics.push((name, value));
+            }
+        }
         for (name, counter) in [
             ("dropped_no_ephemeris", &self.dropped_no_ephemeris),
             ("without_attitude", &self.without_attitude),

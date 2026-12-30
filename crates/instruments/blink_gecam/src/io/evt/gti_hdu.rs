@@ -54,6 +54,24 @@ impl GtiHdu {
             }
             first = last + 1;
         }
+        self.cut(&gaps)
+    }
+
+    /// 把 `stamps` 各自所在的整秒 `[s, s+1)` 从好时间里去掉，返回去掉的秒数。
+    /// `stamps` 须升序。空表时什么也不改。
+    pub fn remove_seconds_of(&mut self, stamps: impl Iterator<Item = f64>) -> f64 {
+        let mut gaps: Vec<(f64, f64)> = Vec::new();
+        for second in stamps.map(f64::floor) {
+            match gaps.last_mut() {
+                Some(last) if second <= last.1 => last.1 = last.1.max(second + 1.0),
+                _ => gaps.push((second, second + 1.0)),
+            }
+        }
+        self.cut(&gaps)
+    }
+
+    /// 从好时间里挖掉 `gaps`（升序、互不相接），返回少掉的秒数。
+    fn cut(&mut self, gaps: &[(f64, f64)]) -> f64 {
         if gaps.is_empty() {
             return 0.0;
         }
@@ -178,6 +196,30 @@ mod tests {
             hour.remove_empty_seconds([0.6, 1.2, 3.3, 4.1].into_iter()),
             0.0
         );
+        assert_eq!((hour.start, hour.stop), (vec![0.5], vec![4.5]));
+    }
+
+    #[test]
+    fn listed_seconds_are_taken_out_and_neighbours_merge() {
+        let mut hour = gti(&[(0.5, 10.0), (20.0, 30.0)]);
+        // 0、25、26 三个整秒；15 与 40 本来就在好时间之外
+        let removed = hour.remove_seconds_of([0.0, 15.0, 25.0, 26.0, 40.0].into_iter());
+        assert_eq!(hour.start, vec![1.0, 20.0, 27.0]);
+        assert_eq!(hour.stop, vec![10.0, 25.0, 30.0]);
+        assert_eq!(removed, 0.5 + 2.0);
+    }
+
+    #[test]
+    fn a_listed_second_at_the_end_shortens_the_segment() {
+        let mut hour = gti(&[(0.0, 10.0)]);
+        assert_eq!(hour.remove_seconds_of([9.0].into_iter()), 1.0);
+        assert_eq!((hour.start, hour.stop), (vec![0.0], vec![9.0]));
+    }
+
+    #[test]
+    fn no_listed_seconds_leave_the_segments_untouched() {
+        let mut hour = gti(&[(0.5, 4.5)]);
+        assert_eq!(hour.remove_seconds_of(std::iter::empty()), 0.0);
         assert_eq!((hour.start, hour.stop), (vec![0.5], vec![4.5]));
     }
 

@@ -98,6 +98,21 @@ impl<S: Satellite> Chunk<S> {
     }
 }
 
+fn search_config() -> SearchConfig {
+    SearchConfig {
+        min_duration: Time::new::<uom::si::time::microsecond>(0.0),
+        // 窗长上限沿用 SVOM/GRM 的 1 ms。GECAM 自己的 TGF 样本还没攒出来，
+        // 攒出来之后要按同样的办法复核：拿证实样本量 T90，看 1 ms 够不够。
+        max_duration: Time::new::<uom::si::time::millisecond>(1.0),
+        neighbor: Time::new::<uom::si::time::second>(SEARCH_NEIGHBOR_SECONDS),
+        hollow: Time::new::<uom::si::time::millisecond>(SEARCH_HOLLOW_MILLISECONDS),
+        false_positive_per_year: 20.0,
+        min_number: 8,
+        // 单组：各路 GRD 朝向不同，合成一路，符合判据退化
+        coincidence: 1,
+    }
+}
+
 pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
     let SearchEvents {
         events,
@@ -126,18 +141,7 @@ pub(super) fn search<S: Satellite>(chunk: &Chunk<S>) -> Vec<Signal<Event<S>>> {
         chunk.span[0],
         chunk.span[1],
         &gti,
-        SearchConfig {
-            min_duration: Time::new::<uom::si::time::microsecond>(0.0),
-            // 窗长上限沿用 SVOM/GRM 的 1 ms。GECAM 自己的 TGF 样本还没攒出来，
-            // 攒出来之后要按同样的办法复核：拿证实样本量 T90，看 1 ms 够不够。
-            max_duration: Time::new::<uom::si::time::millisecond>(1.0),
-            neighbor: Time::new::<uom::si::time::second>(SEARCH_NEIGHBOR_SECONDS),
-            hollow: Time::new::<uom::si::time::millisecond>(SEARCH_HOLLOW_MILLISECONDS),
-            false_positive_per_year: 20.0,
-            min_number: 8,
-            // 单组：各路 GRD 朝向不同，合成一路，符合判据退化
-            coincidence: 1,
-        },
+        search_config(),
     );
 
     // 两条轨迹各建一次，而不是每个候选重建一遍（1 Hz 采样，一小时约 3700 点）
@@ -465,6 +469,43 @@ mod tests {
             MissionElapsedTime::new(10.1),
         );
         assert_eq!(counts.baseline_seconds, 4.0 * search_half_width);
+    }
+
+    /// 从好时间里去掉的整秒不能压低旁边候选的本底：本底计数只来自留下的事例，除以的
+    /// 也只是留下的活时间。
+    #[test]
+    fn a_second_taken_out_does_not_lower_the_background_next_to_it() {
+        let at = MissionElapsedTime::new;
+        // 每 100 µs 一个本底事例，候选在 5.2 s 处，20 µs 里 20 个
+        let mut times: Vec<f64> = (0..100_000).map(|k| k as f64 * 1e-4 + 3e-5).collect();
+        times.extend((0..20).map(|k| 5.2 + k as f64 * 1e-6));
+        times.sort_by(f64::total_cmp);
+        let found = |gti: &[(f64, f64)]| {
+            let inside = |t: f64| gti.iter().any(|&(from, to)| t >= from && t <= to);
+            let events: Vec<_> = times
+                .iter()
+                .filter(|&&t| inside(t))
+                .enumerate()
+                .map(|(k, &t)| event(t, (k % 12) as u8 + 1))
+                .collect();
+            let segments: Vec<_> = gti.iter().map(|&(from, to)| [at(from), at(to)]).collect();
+            search_new(&events, 1, at(0.0), at(10.0), &segments, search_config())
+        };
+        let whole = found(&[(0.0, 10.0)]);
+        // 去掉整秒 [4, 5)：它的一部分在候选的 ±0.5 s 本底窗里
+        let cut = found(&[(0.0, 4.0), (5.0, 10.0)]);
+        assert_eq!((whole.len(), cut.len()), (1, 1));
+        assert_eq!(whole[0].count, cut[0].count);
+        let rate = |c: &blink_algorithms::types::Candidate<_>| {
+            c.mean / c.bin_size_best.get::<uom::si::time::second>()
+        };
+        for candidate in [&whole[0], &cut[0]] {
+            assert!(
+                (rate(candidate) / 1e4 - 1.0).abs() < 0.02,
+                "{}",
+                rate(candidate)
+            );
+        }
     }
 
     fn gain_event(time: f64, detector_id: u8, gain_type: u8, channel: i16) -> Event<SatC> {

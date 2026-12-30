@@ -11,6 +11,7 @@
 
 use blink_core::error::Error;
 
+use crate::io::evt::time_is_lost;
 use crate::types::instrument::Satellite;
 use std::marker::PhantomData;
 
@@ -53,6 +54,8 @@ pub struct CpdFile<S: Satellite> {
     detector_count: usize,
     /// 零行零列的空壳路数（部分空壳时 > 0）。
     stub_tables: usize,
+    /// 秒以下时间丢失、读入时丢掉的事例数（与 GRD 同一条判据）。
+    events_without_time: usize,
     _satellite: PhantomData<S>,
 }
 
@@ -67,6 +70,7 @@ impl<S: Satellite> CpdFile<S> {
         let mut rows: Vec<(f64, u8, i16)> = Vec::new();
         let mut detector_count = 0usize;
         let mut stub_tables = 0usize;
+        let mut events_without_time = 0usize;
         for id in 1..=MAX_DETECTORS {
             let Ok(hdu) = fptr.hdu(format!("EVENTS{id:02}").as_str()) else {
                 break;
@@ -79,12 +83,15 @@ impl<S: Satellite> CpdFile<S> {
             let time = hdu.read_col::<f64>(&fptr, "TIME")?;
             let channel = hdu.read_col::<i16>(&fptr, "PI")?;
             let evt_type = hdu.read_col::<u8>(&fptr, "EVT_TYPE")?;
+            let lost = time_is_lost(&time);
+            events_without_time += lost.iter().filter(|&&lost| lost).count();
             rows.extend(
                 time.into_iter()
                     .zip(channel)
                     .zip(evt_type)
-                    .filter(|(_, evt_type)| *evt_type == NORMAL_EVT_TYPE)
-                    .map(|((time, channel), _)| (time, id, channel)),
+                    .zip(lost)
+                    .filter(|((_, evt_type), lost)| *evt_type == NORMAL_EVT_TYPE && !*lost)
+                    .map(|(((time, channel), _), _)| (time, id, channel)),
             );
         }
         if detector_count == 0 {
@@ -110,8 +117,15 @@ impl<S: Satellite> CpdFile<S> {
             channel,
             detector_count: detector_count - stub_tables,
             stub_tables,
+            events_without_time,
             _satellite: PhantomData,
         }))
+    }
+
+    /// 秒以下时间丢失、读入时丢掉的事例数。同一秒里的正常 CPD 事例是完整的，所以只丢
+    /// 事例，不因 CPD 再从好时间里去掉整秒。
+    pub fn events_without_time(&self) -> usize {
+        self.events_without_time
     }
 
     pub fn detector_count(&self) -> usize {
@@ -184,6 +198,7 @@ mod tests {
             unit,
             detector_count: 8,
             stub_tables: 0,
+            events_without_time: 0,
             _satellite: PhantomData,
         }
     }

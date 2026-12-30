@@ -19,6 +19,7 @@ mod gti_hdu;
 
 use ebounds_hdu::EboundsHdu;
 pub use events_hdu::TimeReversals;
+pub(crate) use events_hdu::time_is_lost;
 use events_hdu::{EventsHdu, EventsHduIterator};
 use gti_hdu::GtiHdu;
 
@@ -40,6 +41,26 @@ pub struct EvtFile<S: Satellite> {
     stub_detectors: usize,
     /// GTI 里没有事例、已扣掉的秒数。
     gti_seconds_without_events: f64,
+    /// 秒以下时间丢失、读入时丢掉的事例数（各路合计）。
+    events_without_time: usize,
+    /// 因为有这种事例、从好时间里去掉的秒数。
+    gti_seconds_without_time: f64,
+}
+
+/// 从好时间里去掉没有事例的时间，以及任何一路有时间丢失事例的整秒（见
+/// [`events_hdu::time_is_lost`]），分别返回去掉的秒数。
+///
+/// 那些整秒里的正常事例看起来是完整的，去掉是保守的做法：同一秒的时间码既然出过错，
+/// 就不拿它做搜索、本底和曝光。三处用的是同一份 GTI，所以口径一致，跨过这种整秒的
+/// 本底窗按已有的缺口规则只算两侧的活时间。
+fn clean_gti<S: Satellite>(gti: &mut GtiHdu, detectors: &[EventsHdu<S>]) -> (f64, f64) {
+    let empty = gti.remove_empty_seconds(detectors.iter().flat_map(EventsHdu::times));
+    let mut stamps: Vec<f64> = detectors
+        .iter()
+        .flat_map(|detector| detector.lost().1.iter().copied())
+        .collect();
+    stamps.sort_by(f64::total_cmp);
+    (empty, gti.remove_seconds_of(stamps.into_iter()))
 }
 
 /// 硬度分界能量。取已发表 GECAM TGF 目录 `HardnessRatio_200keV` 同一个分界，
@@ -123,8 +144,9 @@ impl<S: Satellite> EvtFile<S> {
             )));
         }
 
-        let gti_seconds_without_events =
-            gti.remove_empty_seconds(detectors.iter().flat_map(EventsHdu::times));
+        let (gti_seconds_without_events, gti_seconds_without_time) =
+            clean_gti(&mut gti, &detectors);
+        let events_without_time = detectors.iter().map(|detector| detector.lost().0).sum();
 
         let time_reversals = detectors
             .iter()
@@ -140,7 +162,19 @@ impl<S: Satellite> EvtFile<S> {
             slots: count as usize,
             stub_detectors,
             gti_seconds_without_events,
+            events_without_time,
+            gti_seconds_without_time,
         })
+    }
+
+    /// 秒以下时间丢失、读入时丢掉的事例数。
+    pub fn events_without_time(&self) -> usize {
+        self.events_without_time
+    }
+
+    /// 因为有时间丢失的事例、从好时间里去掉的秒数。
+    pub fn gti_seconds_without_time(&self) -> f64 {
+        self.gti_seconds_without_time
     }
 
     /// GTI 写着有、实际没有任何事例的秒数，已从好时间里扣掉。
@@ -168,7 +202,7 @@ impl<S: Satellite> EvtFile<S> {
         self.stub_detectors
     }
 
-    /// 各路合计的事例数（未过滤）。
+    /// 各路合计的事例数（未过滤；时间丢失的读入时已丢掉，不在内）。
     pub fn len(&self) -> usize {
         self.detectors.iter().map(EventsHdu::len).sum()
     }
@@ -263,6 +297,39 @@ mod tests {
         assert!(grd_table_count(&names(&["EVENTS02", "EVENTS03"])).is_err());
         assert!(grd_table_count(&names(&["EVENTS01", "EVENTS01", "EVENTS02"])).is_err());
         assert!(grd_table_count(&names(&["EBOUNDS", "GTI"])).is_err());
+    }
+
+    #[test]
+    fn a_second_with_lost_times_in_any_detector_leaves_the_good_time() {
+        let steady = |id: u8, bad: &[(f64, u8)]| {
+            let mut rows: Vec<(f64, u8)> =
+                (0..1000).map(|k| (100.0 + k as f64 * 0.01, 0)).collect();
+            rows.extend_from_slice(bad);
+            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            EventsHdu::<crate::types::instrument::SatB>::from_rows(id, &rows)
+        };
+        let detectors = [
+            steady(1, &[(102.0, 2), (102.0, 12), (102.0, 2)]),
+            steady(
+                2,
+                &[(103.0, 2), (103.0, 2), (107.0, 2), (107.0, 2), (109.995, 2)],
+            ),
+            steady(3, &[]),
+        ];
+        let mut gti = GtiHdu {
+            start: vec![100.0],
+            stop: vec![110.0],
+        };
+        assert_eq!(clean_gti(&mut gti, &detectors), (0.0, 3.0));
+        assert_eq!(gti.start, vec![100.0, 104.0, 108.0]);
+        assert_eq!(gti.stop, vec![102.0, 107.0, 110.0]);
+        // 没有这种事例时逐位不变
+        let mut gti = GtiHdu {
+            start: vec![100.0],
+            stop: vec![110.0],
+        };
+        assert_eq!(clean_gti(&mut gti, &detectors[2..]), (0.0, 0.0));
+        assert_eq!((gti.start, gti.stop), (vec![100.0], vec![110.0]));
     }
 
     #[test]
