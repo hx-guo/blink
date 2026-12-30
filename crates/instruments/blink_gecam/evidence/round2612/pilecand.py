@@ -1,12 +1,13 @@
-"""Catalogue events against time-stamp piles. usage: py.sh pilecand.py <tag> [...]; reads ana/<tag>_<sat>_catalog.csv.gz, writes ana/pilecand_<tag>.csv
+"""Catalogue events against time-stamp piles. usage: py.sh pilecand.py <tag> [...]; reads ana/<tag>_<sat>_catalog.csv.gz, writes ana/pilecand_<tag>.csv (<tag>:c = GECAM-C only, ana/pilecand_<tag>_c.csv)
 in_window: events of one-detector runs >= 3 inside [start, stop]; in_bg: within 0.5 s outside it; bad_second: a run >= 3 in the whole second(s) of the window."""
 import csv, datetime as dt, glob, gzip, os, re, sys
 import numpy as np
 from astropy.io import fits
 from pile2 import A, times
+from gev import EPOCH
 REF = dt.datetime(2019, 1, 1)
-def met(iso):
-    a, _, b = iso.rstrip("Z").partition("."); return (dt.datetime.strptime(a, "%Y-%m-%dT%H:%M:%S") - REF).total_seconds() + float("0." + (b or "0"))
+def met(iso, ref=REF):
+    a, _, b = iso.rstrip("Z").partition("."); return (dt.datetime.strptime(a, "%Y-%m-%dT%H:%M:%S") - ref).total_seconds() + float("0." + (b or "0"))
 def pos(T, v, side):
     lo, hi = 0, len(T)
     while lo < hi:
@@ -14,15 +15,16 @@ def pos(T, v, side):
         if T[m] < v or (side and T[m] == v): lo = m + 1
         else: hi = m
     return lo
-for tag in sys.argv[1:]:
-    with open("ana/pilecand_%s.csv" % tag, "w") as o:
+for tag in (sys.argv[1:] if __name__ == "__main__" else []):
+    tag, _, sats = tag.partition(":")
+    with open("ana/pilecand_%s.csv" % (tag + ("_" + sats if sats else "")), "w") as o:
         W = csv.writer(o); W.writerow("sat start stop tgf file n_window n_catalog in_window in_bg bad_second max_run odd_flag_in_window".split())
-        for s in "abc":
+        for s in sats or "abc":
             p = "ana/%s_%s_catalog.csv.gz" % (tag, s)
             if not os.path.exists(p): continue
             R = list(csv.DictReader(gzip.open(p, "rt"))); c = [0, 0, 0, 0, 0, 0]; cut = set()
             for r in R:
-                a, b = met(r["start"]), met(r["stop"]); y = r["start"]; fs = []
+                a, b = met(r["start"], EPOCH[s]), met(r["stop"], EPOCH[s]); y = r["start"]; fs = []
                 for f in glob.glob(A["gecam-" + s] % (y[:4], y[5:7], y[8:10]) + "GRD_*/*_%s_%s*_v*.fits" % (y[2:10].replace("-", ""), y[11:13])): fs.append((int(re.search(r"_v(\d+)\.fits", f)[1]), f))
                 if not fs: c[4] += 1; W.writerow([s, y, r["stop"], r["tgf"], "NOFILE"]); continue
                 big = max(os.path.getsize(f) for _, f in fs); f = max(x for x in fs if os.path.getsize(x[1]) >= .99 * big)[1]; nw = iw = ib = bs = mx = fw = 0
