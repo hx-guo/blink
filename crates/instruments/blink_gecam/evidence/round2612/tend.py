@@ -30,7 +30,7 @@ for j in [j for j in jobs if j[1] == "H"]:
     g = j[3][-1][0]
     if j[2] == "worker3.sh": MEM[g] = int(MEM[g] * 1.5); json.dump(MEM, open("mem.json", "w"))
     elif j[2] == "patch_hours.sh": print("  patch job: its days go back to the patch list")
-tags = {j[3][-1] for j in jobs if j[2].startswith("worker")}
+tags = {j[3][-1] for j in jobs if j[2].startswith(("worker", "skipday"))}   # skipday.sh locks its days the same way
 for p in glob.glob("run_w1/*/*.part"):
     w = open(p).read().split()
     if w[:1] == ["running"] and w[1] not in tags:
