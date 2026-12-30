@@ -75,6 +75,12 @@ def ladder(path):
     return int(np.argmax(hi[:n] > 40.0)), n, lo, hi
 
 
+def timed(r):
+    """Without the events that lost their sub-second time: 3 or more of one detector on one stamp (dead time 4 us)."""
+    _, k, n = np.unique(r["TIME"], return_inverse=True, return_counts=True)
+    return r[n[k] < 3]
+
+
 def window(sat, iso, lo, hi):
     base, frac = split(iso)
     met0 = (base - EPOCH[sat]).total_seconds()
@@ -97,7 +103,7 @@ def window(sat, iso, lo, hi):
             if tab is None:
                 continue
             live.add(det)
-            r = cut(tab, a, b)
+            r = timed(cut(tab, a, b))
             r = r[(r["EVT_TYPE"] == 1) & (r["PI"] >= cmin) & (r["PI"] < cmax)]
             out["t"].append((r["TIME"].astype(float) - met0) - frac)
             out["det"].append(np.full(len(r), det))
@@ -109,7 +115,7 @@ def window(sat, iso, lo, hi):
             for det, tab in tables(p):
                 if tab is None:
                     continue
-                r = cut(tab, a, b)
+                r = timed(cut(tab, a, b))
                 r = r[r["EVT_TYPE"] == 1]
                 cpd["t"].append((r["TIME"].astype(float) - met0) - frac)
                 cpd["det"].append(np.full(len(r), det))
