@@ -56,7 +56,8 @@ def load(src, day):
 # day -> [(bundle, prefix, hours)], applied in order: run_patch (version rule and stub fix), then run_rerun (hours with lost event times)
 PATCH = {}
 RERUN = os.environ.get("NO_RERUN") is None   # NO_RERUN=1 gives the old state, for comparison
-for p in sorted(glob.glob(R + "run_patch/bundle_*.tar")) + sorted(glob.glob(R + "run_rerun/bundle_*.tar")) * RERUN:
+EXTRA = os.environ.get("EXTRA_PATCH", "")   # run_check: the random sample, only for check_cmp.sh
+for p in sorted(glob.glob(R + "run_patch/bundle_*.tar")) + sorted(glob.glob(R + "run_rerun/bundle_*.tar")) * RERUN + sorted(glob.glob(R + EXTRA + "/bundle_*.tar")) * bool(EXTRA):
     if "smoke" in p:
         continue
     with tarfile.open(p) as t:

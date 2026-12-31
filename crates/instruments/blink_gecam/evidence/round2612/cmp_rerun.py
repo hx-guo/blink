@@ -30,7 +30,7 @@ for tag in ("s1", "p1"):
         f = "ana/%s_%s_catalog.csv.gz" % (tag, s)
         if os.path.exists(f):
             for r in csv.DictReader(gzip.open(f, "rt")): cat[("gecam-" + s, r["start"][:10].replace("-", ""), r["start"][11:13])].append((tag, r))
-tot = collections.defaultdict(collections.Counter); out = csv.writer(open(sys.argv[1], "w")); out.writerow("inst day hour old new identical changed vanished_in_removed vanished_near vanished_else vanished_else_fa1e-3 new_only new_only_fa1e-3 catalogue catalogue_missing".split()); far = []; ce = []
+tot = collections.defaultdict(collections.Counter); out = csv.writer(open(sys.argv[1], "w")); out.writerow("inst day hour old new identical changed vanished_in_removed vanished_near vanished_else vanished_else_fa1e-3 new_only new_only_fa1e-3 catalogue catalogue_missing".split()); far = []; ce = []; els = csv.writer(open(sys.argv[1].replace(".csv", "_else.csv"), "w")); els.writerow("inst day hour start stop bin_us fa alt_km".split())
 for (i, d), L in sorted(RR.items()):
     s = i[-1]; src = W1.get((i, d)); v4 = glob.glob(T + "%s/*/%s_pool.csv.gz" % (i, d)); hh = {h for x in L for h in x[2]}
     if not src and not v4: tot[i]["day not searched before"] += 1; continue
@@ -61,7 +61,7 @@ for (i, d), L in sorted(RR.items()):
             if B & set(range(x, y + 1)): c["vanished_in_removed"] += 1
             elif B & set(range(x - 1, y + 2)): c["vanished_near"] += 1
             else:
-                c["vanished_else"] += 1; c["vanished_else_fa1e-3"] += fa <= 1e-3
+                c["vanished_else"] += 1; els.writerow([i, d, h, r["start"], r["stop"], r["bin_us"], r["fa"], r["alt_km"]]); c["vanished_else_fa1e-3"] += fa <= 1e-3
                 if fa <= 1e-3: far.append((i, r["start"], r["count"], r["fa"]))
         for k, r in enumerate(N):
             if k not in b: c["new_only"] += 1; c["new_only_fa1e-3"] += float(r["fa"]) <= 1e-3
