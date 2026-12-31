@@ -101,7 +101,7 @@ x_old = any(j[2] == "worker2.sh" for j in jobs)
 have = set()
 for p in glob.glob("run_patch/bundle_*.tar"):
     with tarfile.open(p) as t: have |= {tuple(n.strip("./").split("/")[:2]) for n in t.getnames() if n.endswith("_hours.json")}
-later = {k for g, v in left.items() for k in v if k not in busy and not (g == "x" and x_old)}
+later = {k for g, v in left.items() for k in v if not (g == "x" and x_old)}   # a day being done now is searched with blink_w4 as well
 miss = {c: [l for l in open("patch_%s.txt" % c) if (l.split()[0], l.split()[1].replace("-", "")) not in have | w4 | later] for c in "smx"}
 patching = [j for j in jobs if j[2] == "patch_hours.sh"]
 print("patch days left", {c: len(v) for c, v in miss.items()}, "running", [j[3][-1] for j in patching])
