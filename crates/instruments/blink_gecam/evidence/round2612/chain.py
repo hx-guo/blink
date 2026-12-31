@@ -63,19 +63,22 @@ def grb(r):
 if ev:
     g = [grb(r) for r in rows]; C.append(("grb", np.array([x is True for x in g]))); UND["grb"] = np.array([x is None for x in g])
 keep = np.ones(len(rows), bool); reason = np.full(len(rows), "", object); steps = []
+noside = np.array([r.get("bg_undecided", "0") == "1" for r in rows])   # exactside.py: gap, and too little live time on both sides
 npub = lambda q: len(set(tgf[q]) - {""})
 total, wide = sum(int(r["rows"]) for r in led), sum(int(r["rows10"]) for r in led)
 for k, bad in C:
     x = keep & bad; reason[x] = k; keep &= ~bad; u = keep & UND.get(k, np.zeros(len(rows), bool))
     steps.append({"criterion": k, "removed": int(x.sum()), "left": int(keep.sum()), "published_left": npub(keep), "undecided_kept": int(u.sum())})
+prov = keep & noside; keep &= ~prov
+steps.append({"criterion": "to_provisional", "removed": int(prov.sum()), "left": int(keep.sum()), "published_left": npub(keep), "undecided_kept": 0})
 man = {"instrument": "GECAM-" + sat.upper(), "tag": tag, "days": nd, "searched_seconds": sum(sec.values()), "pool": total,
        "short_bin": {"criterion": "best window >= 10 us", "removed": total - wide, "left": wide},
        "not_in_table": {"what": "fa_m > 10 per year, no background estimate or no position; counted with cluster_fa, not listed in the rejected table", "removed": wide - len(rows)},
-       "listed": len(rows), "published_listed": NT, "steps": steps, "grb_applied": bool(ev), "catalog": int(keep.sum()), "published_in_catalog": npub(keep)}
+       "listed": len(rows), "published_listed": NT, "steps": steps, "grb_applied": bool(ev), "catalog": int(keep.sum()), "published_in_catalog": npub(keep), "provisional": int(prov.sum())}
 json.dump(man, open("ana/%s_%s_manifest.json" % (tag, sat), "w"), indent=1)
 cols = [c for c in rows[0] if c != "window"]
 def undecided(i): return " ".join(k for k, u in UND.items() if u[i])
-for name, q in (("catalog", keep), ("rejected", ~keep)):
+for name, q in (("catalog", keep), ("provisional", prov), ("rejected", ~keep & ~prov)):
     with gzip.open("ana/%s_%s_%s.csv.gz" % (tag, sat, name), "wt") as f:
         w = csv.writer(f); w.writerow(cols + ["undecided"] + (["reason"] if name == "rejected" else []))
         for i in np.flatnonzero(q): w.writerow([rows[i][c] for c in cols] + [undecided(i)] + ([reason[i]] if name == "rejected" else []))

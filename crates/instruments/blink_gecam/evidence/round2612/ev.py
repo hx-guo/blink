@@ -1,7 +1,7 @@
 """Event-level look at the selected rows and the published TGFs of one satellite, one shard.
 Section 19: refit fa_m after dropping full-scale / pile-up channels (PI >= cut) from window and background alike.
 GRB rule: Z, brightest readout-board share. usage: ev.py <a|b|c> <tag> <shard> <shards>
-EV_PROCS processes. Tag e<n>1 or e<n>2 takes the candidates that e<n>0 / e<n>1 have already done with the same window (same events, same numbers)."""
+EV_PROCS processes. Tag e<n>1 or e<n>2 takes the candidates that e<n>0 / e<n>1 have already done with the same window (same events, same numbers), and those of the tags in EV_FROM."""
 import csv, glob, gzip, math, os, sys
 from multiprocessing import Pool
 import numpy as np
@@ -23,9 +23,9 @@ def lfa(t, a, b, lo, hi):
 out = gzip.open("ana/%s_%s_ev_%d.csv.gz" % (tag, sat, w), "wt"); W = csv.writer(out)
 W.writerow("start tgf log10_fa_m n_core n log_fa0 n_hi1 bg_hi1 log_fa1 n_hi2 bg_hi2 log_fa2 z expected share gap".split())
 KEY = ("start", "stop", "delay_us", "bin_us", "n_core"); have = {}
-if tag[0] == "e" and tag[-1] in "12":
-    for t in range(int(tag[-1])):
-        t = tag[:-1] + str(t); p = glob.glob("ana/%s_%s_ev_?.csv.gz" % (t, sat))
+if tag[0] == "e" and tag[-1] in "012":
+    for t in os.environ.get("EV_FROM", "").split() + [tag[:-1] + str(t) for t in range(int(tag[-1]))]:
+        p = glob.glob("ana/%s_%s_ev_?.csv.gz" % (t, sat))
         if not p: continue
         S = {r["start"]: tuple(r[c] for c in KEY) for r in csv.DictReader(gzip.open("ana/%s_%s_selected.csv.gz" % (t, sat), "rt"))}
         for q in p:

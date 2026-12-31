@@ -1,8 +1,8 @@
-"""Catalogue with the recorded (<tag>0) and with the exact background live time (<tag>1). usage: exactcmp.py <tag>"""
+"""Catalogue with the recorded (<tag>0) and with the exact background live time (<tag>1). usage: exactcmp.py <tag> [exact file of <tag>1]"""
 import collections, csv, gzip, json, os, sys
 T = sys.argv[1]; rd = lambda p: list(csv.DictReader((gzip.open if p.endswith("gz") else open)(p, "rt")))
 E = {}
-for r in rd("ana/exact.csv"): E[(r["inst"], r["start"], r["stop"])] = r
+for r in rd(sys.argv[2] if len(sys.argv) > 2 else "ana/exact.csv"): E[(r["inst"], r["start"], r["stop"])] = r
 L = rd("ana/%s_list.csv" % T); pub = rd("/scratchfs2/gecam/guohx/team2610/gecam/gecam_tgf_catalog.csv"); out = []
 scan = collections.defaultdict(list); K = set()   # the independent gap scan: gaps of at least 1 s
 for r in rd("ana/gap_v4.csv"):
@@ -23,6 +23,7 @@ for s in "abc":
     M = [json.load(open("ana/%s%d_%s_manifest.json" % (T, j, s))) for j in (0, 1)]
     for a, b in zip(M[0]["steps"], M[1]["steps"]): print("   %-24s removed %7d -> %7d   left %7d -> %7d   published %d -> %d" % (a["criterion"], a["removed"], b["removed"], a["left"], b["left"], a["published_left"], b["published_left"]))
     C = [{r["start"]: r for r in rd("ana/%s%d_%s_catalog.csv.gz" % (T, j, s))} for j in (0, 1)]; J = {r["start"]: r["reason"] for r in rd("ana/%s1_%s_rejected.csv.gz" % (T, s))}
+    J.update({r["start"]: "provisional" for r in rd("ana/%s1_%s_provisional.csv.gz" % (T, s))})
     J0 = {r["start"]: r["reason"] for r in rd("ana/%s0_%s_rejected.csv.gz" % (T, s))}
     ww = {}
     for j in (0, 1): 
