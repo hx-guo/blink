@@ -1,15 +1,14 @@
 """Catalogue events with a gap in the data that the file GTI does not show, inside the +-1 s used for the background. usage: py.sh gapcand.py <tag> <out.csv>
 Four detectors, 50 ms bins over the event +-1 s, inside the file GTI; a bin with under 5 % of the median of the filled bins counts as empty (needs a median >= 20)."""
-import csv, glob, gzip, os, re, sys
+import csv, datetime as dt, glob, gzip, os, re, sys
 from multiprocessing import Pool
 import numpy as np
 from astropy.io import fits
-from gev import EPOCH
+from gev import EPOCH, find
 from pile2 import A, times
 from pilecand import met, pos
 def one(k):
-    s, r = k; y = r["start"]; a, b = met(y, EPOCH[s]), met(r["stop"], EPOCH[s]); fs = [(os.path.getsize(f), int(re.search(r"_v(\d+)\.fits", f)[1]), f) for f in glob.glob(A["gecam-" + s] % (y[:4], y[5:7], y[8:10]) + "GRD_*/*_%s_%s*_v*.fits" % (y[2:10].replace("-", ""), y[11:13]))]
-    f = max(x[1:] for x in fs if x[0] >= .99 * max(fs)[0])[1]; m = (a + b) / 2; e = np.arange(m - 1, m + 1.0001, .05); C = np.zeros(len(e) - 1)
+    s, r = k; y = r["start"]; a, b = met(y, EPOCH[s]), met(r["stop"], EPOCH[s]); f = find(s, "g", dt.datetime.strptime(y[:13], "%Y-%m-%dT%H")); m = (a + b) / 2; e = np.arange(m - 1, m + 1.0001, .05); C = np.zeros(len(e) - 1)
     with fits.open(f, memmap=True) as H:
         ev = [x for x in H if x.name.startswith("EVENTS") and x.header["NAXIS2"] > 100]; G = [(float(q[0]), float(q[1])) for x in H if x.name.startswith("GTI") for q in x.data]
         for x in ev[::max(1, len(ev) // 8)]:

@@ -2,13 +2,13 @@
 usage: py.sh exactlive.py <candidates.csv[.gz]: inst start stop t0_us bin_us bg_live_s w9> <out.csv> <processes>; appends, finished rows are skipped.
 out: factor = recorded / exact background live time (1 = no gap), live_exact, gaps found in the background, blanks kept for a TGF's own dead time,
 blanks without a rate, factor_det = the same with gaps looked for detector by detector (diagnostic only)."""
-import collections, csv, glob, gzip, math, os, sys
+import collections, csv, datetime as dt, gzip, math, os, sys
 from concurrent.futures import ThreadPoolExecutor
 from multiprocessing import Pool
 import numpy as np
 from astropy.io import fits
-from gev import EPOCH
-from pile2 import A, times
+from gev import EPOCH, find
+from pile2 import times
 from pilecand import met, pos
 E0, SIDE, NMIN, GUARD, OWN, HALF, READ = 1e-9, .1, 10, .005, .05, .5, 1.5
 def blanks(t, lo, hi, t0, t1):
@@ -51,7 +51,7 @@ def one(T, G, r):
 def hour(a):
     k, R = a
     try:
-        f, = glob.glob(A[k[0]] % tuple(k[1].split("-")) + "GRD_*/" + FILE[k])
+        f = find(k[0][-1], "g", dt.datetime.strptime(k[1] + k[2], "%Y-%m-%d%H"))
         with fits.open(f, memmap=True) as H:
             G = sorted((float(x[0]), float(x[1])) for h in H if h.name.startswith("GTI") for x in h.data); T = []
             for x in H:
@@ -64,7 +64,6 @@ def hour(a):
 def many(L):
     with ThreadPoolExecutor(4) as p: return list(p.map(hour, L))
 HEAD = "inst start stop t0_us bin_us bg_live_s w9 live_full live_exact factor gaps own_blanks undecided factor_det".split()
-FILE = {(r["inst"], r["day"], r["hour"]): r["file"] for r in csv.DictReader(open("ana/pile0.csv"))}
 if __name__ == "__main__":
     o = gzip.open if sys.argv[1].endswith("gz") else open; key = lambda r: tuple(r[c] for c in HEAD[:7]); have = {key(r) for r in csv.DictReader(open(sys.argv[2]))} if os.path.exists(sys.argv[2]) else set()
     W = collections.defaultdict(list); n = 0

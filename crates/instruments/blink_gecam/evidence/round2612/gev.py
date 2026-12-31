@@ -12,10 +12,9 @@ import re
 
 import numpy as np
 from astropy.io import fits
+from gevfile import find   # the one version rule of all scripts
 
 EPOCH = {"a": dt.datetime(2019, 1, 1), "b": dt.datetime(2019, 1, 1), "c": dt.datetime(2021, 1, 1)}
-AB = "/gecamfs/Archived-DATA/GSDC/LEVEL1/daily"
-C = "/gecamfs/hebs/Archived-DATA/GSDC/LEVEL1/daily"
 BOARDS = {"ab": [[1, 9, 11, 14, 16], [2, 6, 13, 20, 25], [3, 7, 12, 18, 23], [4, 15, 17, 19, 22], [5, 8, 10, 21, 24]],
           "c": [[1, 4], [2, 5], [3, 6], [7, 10], [8, 11], [9, 12]]}
 
@@ -23,20 +22,6 @@ BOARDS = {"ab": [[1, 9, 11, 14, 16], [2, 6, 13, 20, 25], [3, 7, 12, 18, 23], [4,
 def split(iso):
     head, _, frac = iso.rstrip("Z").replace(" ", "T").partition(".")
     return dt.datetime.strptime(head, "%Y-%m-%dT%H:%M:%S"), (float("0." + frac) if frac else 0.0)
-
-
-def find(sat, kind, hour):
-    if sat == "c":
-        d, pre = os.path.join(C, hour.strftime("%Y/%m/%d"), {"g": "GRD_EVT", "c": "CPD_EVT"}[kind]), "gc"
-    else:
-        d = os.path.join(AB, hour.strftime("%Y/%m/%d"), "GECAM_" + sat.upper(), {"g": "GRD_evt", "c": "CPD_evt"}[kind])
-        pre = "g" + sat
-    # the version rule of the search: a later version that lost data does not count
-    v = [(int(re.search(r"_v(\d+)\.fits$", p).group(1)), p) for p in glob.glob(os.path.join(d, "%s%s_evt_%s_%s*_v*.fits" % (pre, kind, hour.strftime("%y%m%d"), hour.strftime("%H"))))]
-    if not v:
-        return None
-    big = max(os.path.getsize(p) for _, p in v)
-    return max(x for x in v if os.path.getsize(x[1]) >= .99 * big)[1]
 
 
 def tables(path):

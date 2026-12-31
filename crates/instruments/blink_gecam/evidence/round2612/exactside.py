@@ -1,12 +1,12 @@
 """Background of the two sides of a candidate next to a gap, each with its own live time; rule in gecam.md section 13.
 usage: py.sh exactside.py <list: sel.py with LIST and EXACT> <exact.csv> <out.csv> <processes>
 out = exact.csv with factor raised to the higher side, and factor_first, live_before, n_before, live_after, n_after, no_side, counted."""
-import collections, csv, glob, sys
+import collections, csv, datetime as dt, sys
 from multiprocessing import Pool
 import numpy as np
 from astropy.io import fits
-from gev import EPOCH, window
-from exactlive import A, FILE, GUARD, HALF, HEAD, READ, blanks, heads, length, met, minus, pos, times
+from gev import EPOCH, find, window
+from exactlive import GUARD, HALF, HEAD, READ, blanks, heads, length, met, minus, pos, times
 LIVE, NUM = .05, 25
 def sides(n, L, first):
     """clusters and live time of the two sides, combined rate of the first correction -> (rate, no_side)"""
@@ -27,7 +27,7 @@ def one(T, G, r):
     return tuple(r[c] for c in HEAD[:7]), [f * rate / first, f, "%.6f" % L[0], n[0], "%.6f" % L[1], n[1], no, c, N]
 def hour(a):
     k, R = a
-    f, = glob.glob(A[k[0]] % tuple(k[1].split("-")) + "GRD_*/" + FILE[k]); out = []; err = []
+    f = find(k[0][-1], "g", dt.datetime.strptime(k[1] + k[2], "%Y-%m-%d%H")); out = []; err = []
     with fits.open(f, memmap=True) as H:
         G = sorted((float(x[0]), float(x[1])) for h in H if h.name.startswith("GTI") for x in h.data); T = []
         for x in H:
