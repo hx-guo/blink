@@ -32,7 +32,7 @@ def state():
             for n, (x, t) in q.items():
                 if n.endswith("/hours.txt"): i, y = n.split("/")[-3:-1]; put(i, y, d[4:], q[n[:-9] + y + "_hours.json"][0], q[n[:-9] + y + "_hours.json"][1], set(x.split(",")))
     return S
-HEAD = "inst day hour src grd_file grd_versions grd_rows n_events grd_ok pos_file pos_versions pos_rows n_pos pos_ok cpd_file cpd_versions cpd_ok short grd_lack_s cpd_lack_s pos_lack_s cpd_rows late gti_in_hour match pos_used_lack_s error".split()
+HEAD = "inst day hour src grd_file grd_versions grd_rows n_events grd_ok pos_file pos_versions pos_rows n_pos pos_ok cpd_file cpd_versions cpd_ok short grd_lack_s cpd_lack_s pos_lack_s cpd_rows late gti_in_hour match pos_used_lack_s pos_any_lack_s error".split()
 def match(n, V, k):
     """on a mismatch: the versions whose row count is the recorded one, "raw" = with the rows of impossible radius"""
     out = []
@@ -44,6 +44,19 @@ def match(n, V, k):
         elif raw and n == raw: out.append("v%02d raw" % v)
     return k + ":" + (";".join(out) or "none")
 def lack(lo, hi, G): return sum((y - x) if lo is None else max(0, min(y, lo) - x) + max(0, y - max(x, hi)) for x, y in G)
+def nopos(T, G):
+    """seconds of the intervals G farther than 10 s from every good row (no position there, and the search drops the candidate)"""
+    C = []
+    for t in np.unique(np.concatenate(T)) if len(T) else ():
+        if C and t - 10 <= C[-1][1]: C[-1][1] = t + 10
+        else: C.append([t - 10, t + 10])
+    return sum(b - a for a, b in G) - sum(max(0, min(b, v) - max(a, u)) for a, b in G for u, v in C)
+def good(f):
+    with fits.open(f) as H:
+        out = []
+        for x in H[1:]:
+            if x.name.upper() == "ORBIT_ATTITUDE" and x.header["NAXIS2"]: r = np.sqrt(sum(np.asarray(x.data[k], float) ** 2 for k in ("X_WGS84", "Y_WGS84", "Z_WGS84"))); out.append(np.asarray(x.data["TIME"], float)[(r >= 6478137.) & (r <= 7278137.)])
+    return out
 def span(f):
     """rows, first and last time over the event or position tables, runs past the end of the file"""
     n = 0; lo, hi = [], []; short = 0; G = []
@@ -71,9 +84,10 @@ def one(a):
         G = [(max(x, h0), min(y, h0 + 3600)) for x, y in I["g"][4] if min(y, h0 + 3600) > max(x, h0)]; r["gti_in_hour"] = "%.1f" % sum(y - x for x, y in G)
         for k, c in zip("gcp", ("grd", "cpd", "pos")):
             r[c + "_lack_s"] = "%.1f" % lack(*I[k][1:3], G)
+        Q = [good(f) for _, _, f in V["p"]]; r["pos_lack_s"] = "%.1f" % nopos(good(F["p"]) if F["p"] else [], G); r["pos_any_lack_s"] = "%.1f" % nopos([t for q in Q for t in q], G)   # by the rule; with all versions together
         if r["pos_ok"] == 0:   # seconds of the GTI without a position in the version that the search did read: its candidates there were dropped
             q = [f for v, _, f in V["p"] if "v%02d" % v in r["match"].split("p:")[1].replace(" raw", "").split(";")]
-            r["pos_used_lack_s"] = "%.1f" % max((lack(*span(f)[1:3], G) for f in q), default=-1)
+            r["pos_used_lack_s"] = "%.1f" % max((nopos(good(f), G) for f in q), default=-1)
         r["late"] = "".join(k for k in "gpc" if F[k] and os.path.getmtime(F[k]) > when)
     except Exception as e: r["error"] = repr(e)[:120].replace(",", ";")
     return [r[c] for c in HEAD]
@@ -93,5 +107,5 @@ if __name__ == "__main__":
               "| lack > 2 s g/c/p", *("%d (%.0f s)" % (sum(float(r[c]) > 2 for r in g), sum(float(r[c]) for r in g)) for c in ("grd_lack_s", "cpd_lack_s", "pos_lack_s")))
     P0 = {(r["inst"], r["day"].replace("-", ""), r["hour"]): r["file"] for r in csv.DictReader(open("ana/pile0.csv"))}; print("pile0.csv (gap scan) has another file for", sum(P0.get((r["inst"], r["day"], r["hour"])) not in (r["grd_file"], None) for r in R), "none for", sum((r["inst"], r["day"], r["hour"]) not in P0 for r in R))
     print("position mismatch", collections.Counter((r["inst"], r["src"], "raw rows of the right file" if ("%s raw" % r["pos_file"][-8:-5]) in r["match"] else "another version" if "none" not in r["match"] else "unexplained") for r in R if r["pos_ok"] == "0"))
-    q = [r for r in R if r["pos_ok"] == "0"]; print("position version read by the search ends early: hours with > 2 s more missing than now", collections.Counter(r["inst"] for r in q if float(r["pos_used_lack_s"] or 0) - float(r["pos_lack_s"]) > 2), "seconds %.0f" % sum(max(0, float(r["pos_used_lack_s"] or 0) - float(r["pos_lack_s"])) for r in q), "| hours with GRD but > 2 s without any position now", sum(float(r["pos_lack_s"] or 0) > 2 for r in R if not r["error"]))
+    q = [r for r in R if r["pos_ok"] == "0"]; print("position version read by the search covers less: hours with > 2 s more missing than now", collections.Counter(r["inst"] for r in q if float(r["pos_used_lack_s"] or 0) - float(r["pos_lack_s"]) > 2), "seconds %.0f" % sum(max(0, float(r["pos_used_lack_s"] or 0) - float(r["pos_lack_s"])) for r in q), "| seconds of GTI without a position: rule", {i: round(sum(float(r["pos_lack_s"]) for r in R if r["inst"] == i and not r["error"])) for i in ("gecam-a", "gecam-b", "gecam-c")}, "all versions together", {i: round(sum(float(r["pos_any_lack_s"]) for r in R if r["inst"] == i and not r["error"])) for i in ("gecam-a", "gecam-b", "gecam-c")}, "hours where the versions together have > 2 s more", sum(float(r["pos_lack_s"]) - float(r["pos_any_lack_s"]) > 2 for r in R if not r["error"]))
     X = [r for r in R if r["error"] or "0" in (r["grd_ok"], r["pos_ok"], r["cpd_ok"])]; [print("BAD", *[r[c] for c in HEAD]) for r in X[:60]]; print("AUDIT_END", len(R), "bad", len(X))
