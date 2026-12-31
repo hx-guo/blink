@@ -49,8 +49,10 @@ print("selected rows", m.sum())
 # The catalogue: the whole chain with S1 at fa_m <= 1e-5, |latitude| <= 38 deg on GECAM-C, then the GRB rule on what is left.
 # A criterion whose data are missing removes nothing; those candidates are counted and marked in `undecided`.
 import json, os
-nocpd = ~(F("cpd_live") > 0) | ~np.isfinite(F("cpd_core"))
-UND = {"cpd_excess": nocpd, "softer_than_background": ~(F("bg_n") > 0), "one_detector": np.array([not r["window"] for r in rows]), "cpd_background": ~np.isfinite(env)}
+# Not one CPD event in 1 s on each side and in the best bin: the CPD gave no data, whatever the table count says (normal: at least 6 /s per unit).
+silent = (F("cpd_live") > 0) & (env == 0) & (F("cpd_core") == 0)
+nocpd = ~(F("cpd_live") > 0) | ~np.isfinite(F("cpd_core")) | silent
+UND = {"cpd_excess": nocpd, "softer_than_background": ~(F("bg_n") > 0), "one_detector": np.array([not r["window"] for r in rows]), "cpd_background": ~np.isfinite(env) | silent}
 C = [("position", ~S["pos"]), ("cluster_fa", ~(fa <= -5)), ("cpd_excess", ~S["S2 CPD"]), ("softer_than_background", ~S["S3 soft"]), ("one_detector", ~S["S3b det"]), ("cpd_background", ~S["S4 CPD bg"]), ("neighbors_10s", ~S["S5 isolated"])]
 if sat == "c": C.append(("high_latitude", np.abs(F("lat")) > 38))
 ev = {}
@@ -77,11 +79,18 @@ man = {"instrument": "GECAM-" + sat.upper(), "tag": tag, "days": nd, "searched_s
        "listed": len(rows), "published_listed": NT, "steps": steps, "grb_applied": bool(ev), "catalog": int(keep.sum()), "published_in_catalog": npub(keep), "provisional": int(prov.sum())}
 json.dump(man, open("ana/%s_%s_manifest.json" % (tag, sat), "w"), indent=1)
 cols = [c for c in rows[0] if c != "window"]
+# GECAM-C before its detectors got their final setting: thresholds changed and pulses locked to the second ended on 2022-09-27 (cfgh.py, ccfg.py, lock.py).
+# A mark only: numbers are given without and with these events.
+COMM = "2022-09-28"
+comm = np.array([sat == "c" and r["start"][:10] < COMM for r in rows])
+man["commissioning"] = {"satellite": "GECAM-C", "before": COMM, "catalog": int((keep & comm).sum()), "searched_seconds": sum(float(r["searched_s"]) for r in led if sat == "c" and r["day"] < COMM.replace("-", ""))}
+json.dump(man, open("ana/%s_%s_manifest.json" % (tag, sat), "w"), indent=1)
 def undecided(i): return " ".join(k for k, u in UND.items() if u[i])
 for name, q in (("catalog", keep), ("provisional", prov), ("rejected", ~keep & ~prov)):
     with gzip.open("ana/%s_%s_%s.csv.gz" % (tag, sat, name), "wt") as f:
-        w = csv.writer(f); w.writerow(cols + ["undecided"] + (["reason"] if name == "rejected" else []))
-        for i in np.flatnonzero(q): w.writerow([rows[i][c] for c in cols] + [undecided(i)] + ([reason[i]] if name == "rejected" else []))
+        w = csv.writer(f); w.writerow(cols + ["undecided", "commissioning"] + (["reason"] if name == "rejected" else []))
+        for i in np.flatnonzero(q): w.writerow([rows[i][c] for c in cols] + [undecided(i), int(comm[i])] + ([reason[i]] if name == "rejected" else []))
 print("catalogue: pool %d, short_bin removed %d, not listed %d" % (total, total - wide, wide - len(rows)))
+if sat == "c": print("  commissioning (before %s): %d of the catalogue, %.1f d; after it %d" % (COMM, (keep & comm).sum(), man["commissioning"]["searched_seconds"] / 86400, (keep & ~comm).sum()))
 for x in steps: print("  %(criterion)-24s removed %(removed)7d -> %(left)6d, published %(published_left)3d, undecided kept %(undecided_kept)d" % x)
 if not ev: print("  no ev files: the GRB rule has not been applied")
