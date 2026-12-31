@@ -1,6 +1,6 @@
 """Catalogue with and without the random sample of hours searched again (check_cmp.sh). Lists every difference; none is allowed."""
 import collections, csv, gzip
-H = {(l.split()[0][-1], l.split()[1], h) for l in open("check.txt") for h in l.split()[2].split(",")}; bad = 0
+H = {(l.split()[0][-1], l.split()[1], h) for l in open("check_all.txt") for h in l.split()[2].split(",")}; bad = 0
 for s in "abc":
     A, B = ({r["start"]: r for r in csv.DictReader(gzip.open("ana/%s_%s_catalog.csv.gz" % (t, s), "rt"))} for t in ("k0", "k1")); L = [[r for r in csv.DictReader(open("ana/%s_%s_0_ledger.csv" % (t, s)))] for t in ("k0", "k1")]
     here = lambda C: sum((s, k[:10], k[11:13]) in H for k in C); rows = [collections.Counter() for _ in "01"]
