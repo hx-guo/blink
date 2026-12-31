@@ -117,10 +117,12 @@ def gbm(iso):
     b, f = split(iso)
     m = (b - EPOCH['GBM']).total_seconds() + sum(b >= l for l in LEAPS)
     u = (b - EPOCH['GBM']).total_seconds() + f
-    p = []
+    p, end = [], -np.inf                       # hourly files overlap (about 115 s before and 5 s after the hour)
     for h in sorted({int((u - REACH) // 3600), int((u + REACH) // 3600)}):
         t = gbm_hour(h)
-        i, j = np.searchsorted(t, [m + f - REACH, m + f + REACH])
+        i = max(np.searchsorted(t, m + f - REACH), np.searchsorted(t, end, 'right'))
+        j = max(i, np.searchsorted(t, m + f + REACH))
+        end = t[-1] if len(t) else end
         p.append(((t[i:j] - m) - f, np.zeros(j - i, int)))
     return join(p)
 

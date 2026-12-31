@@ -15,3 +15,6 @@ Method and results: docs/status-2612/selection.md (main checkout).
 `svom_check.py POOL_DIR DAYS_CSV`: burst rule on the admitted SVOM candidates, months, March 2025.
 
 `gbm_check.py POOL_DIR [GLM_ASSOC_CSV]`: GBM fitted before 2016-08, tested later; thresholds fixed in its header before the pool was seen.
+
+`bgwindow_lists.py DATA_DIR LIST_CSV`, `bgwindow.py LIST_CSV OUT_CSV PROCESSES` (cluster), `bgwindow_report.py OUT_CSV...`: check of the
+near background windows of the GRB rule against windows 5.5-10 s away. Evaluation only; not part of the selection.
