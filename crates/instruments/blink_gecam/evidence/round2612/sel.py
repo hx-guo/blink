@@ -164,8 +164,8 @@ for i, (day, src) in enumerate(days()):
             lam = np.where(x, lam * fac, lam); c["bg_live_s"] = c["bg_live_s"] / fac
             lfa = np.where(x, (logsf(c["n_core_m150"], lam) + np.log(YR / W_s)) / math.log(10), lfa)
             assert (lfa[x] >= lfa0[x] - 1e-9).all() and (lfa[~x & ok] == lfa0[~x & ok]).all(), day
-        if LIST:   # second list, for exactside.py: candidates with a gap that still count after the first correction
-            y = [(k, j) for k, j in zip(key, look) if fac[j] > 1 and lfa[j] <= -2]
+        if LIST:   # second list, for exactside.py: candidates that still count after the first correction (GAP_ONLY=1: only those with a gap)
+            y = [(k, j) for k, j in zip(key, look) if (fac[j] > 1 or not os.environ.get("GAP_ONLY")) and lfa[j] <= -2]
             L.writerows([("gecam-" + sat,) + k + (repr(float(fac[j])), int(c["n_core_m150"][j]), int(c["bg_n_m150"][j])) for k, j in y]); n_list += len(y)
             continue
     hist.setdefault(day[:4], np.zeros(len(edges) - 1)); hist[day[:4]] += np.histogram(np.clip(lfa[ok & good], -299.9, 11.9), edges)[0]

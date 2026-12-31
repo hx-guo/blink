@@ -1,7 +1,7 @@
 """Hours of the rerun lists that an ended job did not reach (it takes no new day after 20 h): new list and a line for todo.txt, once per job.
 usage: rerun_left.py ; run by tendwatch.sh. A day that failed is reported and not tried again."""
 import glob, os, tarfile
-R = os.getcwd() + "/"; J = {"rerun0": ("rerun_0.txt", "r0"), "gaprun0": ("gaprun_0.txt", "g0"), "gaprun1": ("gaprun_1.txt", "g1")}
+R = os.getcwd() + "/"; J = {"rerun0": ("rerun_0.txt", "r0"), "gaprun0": ("gaprun_0.txt", "g0"), "gaprun1": ("gaprun_1.txt", "g1"), "cpdrerun": ("cpdver_0.txt", "v0")}
 for f in glob.glob("left_*.txt"): t = f[5:-4]; J["rerun_" + t] = (f, t)
 for log, (lst, tag) in sorted(J.items()):
     p = "logs/%s.out" % log

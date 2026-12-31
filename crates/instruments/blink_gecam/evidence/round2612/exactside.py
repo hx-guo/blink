@@ -1,13 +1,18 @@
-"""Background of the two sides of a candidate next to a gap, each with its own live time; rule in gecam.md section 13.
+"""Background of the two sides of a candidate, each with its own live time; rules in gecam.md section 13.
+With a gap (factor > 1): the higher usable side, never below the combined rate. Without: the same, only if both sides are usable and their cluster counts
+differ by more than chance (two-sided binomial p < P0 for the shares of the live time); else nothing changes.
 usage: py.sh exactside.py <list: sel.py with LIST and EXACT> <exact.csv> <out.csv> <processes>
-out = exact.csv with factor raised to the higher side, and factor_first, live_before, n_before, live_after, n_after, no_side, counted."""
+out = exact.csv with factor raised to the higher side, and factor_first, live_before, n_before, live_after, n_after, no_side, counted, recorded, p_sides."""
 import collections, csv, datetime as dt, sys
 from multiprocessing import Pool
 import numpy as np
+from scipy.stats import binom
 from astropy.io import fits
 from gev import EPOCH, find, window
 from exactlive import GUARD, HALF, HEAD, READ, blanks, heads, length, met, minus, pos, times
-LIVE, NUM = .05, 25
+LIVE, NUM, P0 = .05, 25, 6e-5
+def pval(a, b, La, Lb):
+    n = a + b; p = La / (La + Lb); return float(min(1, 2 * min(binom.cdf(a, n, p), binom.sf(a - 1, n, p))))
 def sides(n, L, first):
     """clusters and live time of the two sides, combined rate of the first correction -> (rate, no_side)"""
     r = [a / b for a, b in zip(n, L) if b >= LIVE and a >= NUM]
@@ -23,8 +28,13 @@ def one(T, G, r):
     for a, b in ((t0 - HALF, t0 - GUARD), (t1 + GUARD, t1 + HALF)): L.append(length(minus([(max(a, p), min(b, q)) for p, q in G if min(b, q) > max(a, p)], C)))
     f = float(r["factor"]); rec = float(r["bg_live_s"]); live = rec / f; assert abs(sum(L) - live) < 2e-3 or live <= 1.1e-3, (r["start"], L, live)
     ev = window(s, r["start"], d - HALF - .01, d + w + HALF + .01)["t"]; n = [len(heads(ev[(ev >= a) & (ev <= b)])) for a, b in ((d - HALF, d - GUARD), (d + w + GUARD, d + w + HALF))]
-    N = int(r["bg_n_m150"]); c = sum(n); k = N / c if c else 0; first = N / live; rate, no = sides([x * k for x in n], L, first); assert rate >= first
-    return tuple(r[c] for c in HEAD[:7]), [f * rate / first, f, "%.6f" % L[0], n[0], "%.6f" % L[1], n[1], no, c, N]
+    N = int(r["bg_n_m150"]); c = sum(n); k = N / c if c else 0; first = N / live; rate, no = sides([x * k for x in n], L, first); pv = ""
+    if f == 1:   # no gap
+        pv = pval(*n, *L) if min(L) >= LIVE and min(x * k for x in n) >= NUM else 1.; no = 0
+        if pv >= P0: rate = first
+        pv = "%.3g" % pv
+    assert rate >= first
+    return tuple(r[c] for c in HEAD[:7]), [f * rate / first, f, "%.6f" % L[0], n[0], "%.6f" % L[1], n[1], no, c, N, pv]
 def hour(a):
     k, R = a
     f = find(k[0][-1], "g", dt.datetime.strptime(k[1] + k[2], "%Y-%m-%d%H")); out = []; err = []
@@ -46,11 +56,11 @@ if __name__ == "__main__":
         for out, err in p.imap_unordered(hour, sorted(W.items())):
             O.update(out); bad += len(err)
             for e in err: print("ERR", e, flush=True)
-    N = ["factor_first", "live_before", "n_before", "live_after", "n_after", "no_side", "counted", "recorded"]
+    N = ["factor_first", "live_before", "n_before", "live_after", "n_after", "no_side", "counted", "recorded", "p_sides"]
     with open(sys.argv[3], "w") as o:
         w = csv.writer(o); w.writerow(HEAD + N)
         for r in csv.DictReader(open(sys.argv[2])):
             y = O.get(tuple(r[c] for c in HEAD[:7])); x = [r[c] for c in HEAD]
             if y: x[HEAD.index("factor")] = repr(float(y[0])) if y[0] > y[1] else r["factor"]
-            w.writerow(x + (y[1:] if y else [""] * 8))
-    v = list(O.values()); print("done", len(v), "errors", bad, "raised", sum(y[0] > y[1] * (1 + 1e-9) for y in v), "raised > 10 %", sum(y[0] > 1.1 * y[1] for y in v), "no side", sum(y[6] for y in v), "count differs", sum(y[7] != y[8] for y in v), "by > 1 %", sum(abs(y[7] - y[8]) > .01 * y[8] for y in v)); sys.exit(bad > 0)
+            w.writerow(x + (y[1:] if y else [""] * 9))
+    v = list(O.values()); print("without a gap", sum(y[1] == 1 for y in v), "raised", sum(y[1] == 1 and y[0] > 1 for y in v)); print("done", len(v), "errors", bad, "raised", sum(y[0] > y[1] * (1 + 1e-9) for y in v), "raised > 10 %", sum(y[0] > 1.1 * y[1] for y in v), "no side", sum(y[6] for y in v), "count differs", sum(y[7] != y[8] for y in v), "by > 1 %", sum(abs(y[7] - y[8]) > .01 * y[8] for y in v)); sys.exit(bad > 0)
