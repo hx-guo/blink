@@ -6,8 +6,7 @@ from scipy.stats import beta
 R = {}
 for p in sys.argv[1:]:
     for r in csv.DictReader(open(p)):
-        if r['verdict'] not in ('nodata', 'error') or (r['inst'], r['kind'], r['name'], r['start']) not in R:
-            R[r['inst'], r['kind'], r['name'], r['start']] = r
+        R[r['inst'], r['kind'], r['name'], r['start']] = r            # a later file replaces an earlier one
 R = list(R.values())
 lim = lambda k, n: beta.ppf(.95, k + 1, n - k) if n > k else 1.0           # 95% one-sided upper limit
 for i in sorted({r['inst'] for r in R}):
