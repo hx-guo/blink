@@ -28,7 +28,7 @@ for j in [j for j in jobs if j[1] == "H"]:
     if DRY: continue
     print(run("hep_rm", j[0]).strip()); jobs.remove(j)
     g = j[3][-1][0]
-    if j[2] == "worker3.sh": MEM[g] = int(MEM[g] * 1.5); json.dump(MEM, open("mem.json", "w"))
+    if j[2] in ("worker3.sh", "worker4.sh"): MEM[g] = int(MEM[g] * 1.5); json.dump(MEM, open("mem.json", "w"))
     elif j[2] == "patch_hours.sh": print("  patch job: its days go back to the patch list")
 tags = {j[3][-1] for j in jobs if j[2].startswith(("worker", "skipday"))}   # skipday.sh locks its days the same way
 for p in glob.glob("run_w1/*/*.part"):
@@ -106,6 +106,7 @@ miss = {c: [l for l in open("patch_%s.txt" % c) if (l.split()[0], l.split()[1].r
 patching = [j for j in jobs if j[2] == "patch_hours.sh"]
 print("patch days left", {c: len(v) for c, v in miss.items()}, "running", [j[3][-1] for j in patching])
 def submit(mem, cpu, log, script, args, wt=()):
+    if script == "worker4.sh": wt = ("-wt", "mid")
     if DRY: print("would submit", mem, log, script, args); jobs.append(("0", "I", script, args)); return True
     o = run("hep_sub", "-g", "hxmt", *wt, "-cpu", str(cpu), "-mem", str(mem), "-o", "logs/%s.out" % log, "-e", "logs/%s.err" % log, R + script, "-argu", *args)
     m = re.search(r"cluster (\d+)\.", o)
@@ -135,6 +136,6 @@ while len(jobs) < CAP and ok:
     G = [g for g in left if free[g] > count(g) - len([1 for j in jobs if j[2] == "worker.sh" and j[3][-1][0] == g]) and not (g == "x" and x_old)]
     if not G: break
     g = "h" if "h" in G else max(G, key=lambda g: free[g] * HOURS[g] / (count(g) + 1)); serial()   # h first: the longest days
-    ok = submit(MEM[g], 1, "w_%s%d" % (g, n), "worker3.sh", [BIN, R + ("run_a.txt" if g == "a" else "tasks_%s.txt" % g), "%s%d" % (g, n)], ("-wt", "mid") if g in LONG else ())
+    ok = submit(MEM[g], 1, "w_%s%d" % (g, n), "worker4.sh" if g in "axh" else "worker3.sh", [BIN, R + ("run_a.txt" if g == "a" else "tasks_%s.txt" % g), "%s%d" % (g, n)], ("-wt", "mid") if g in LONG else ())
 print("jobs", len(jobs), collections.Counter(j[2] + ":" + j[3][-1][0] if j[2].startswith("worker") else j[2] for j in jobs), "todo", len(todo), "files", sum(len(f) + len(d) for _, d, f in os.walk(".")))
 if not n_left and not any(miss.values()) and not patching: print("ALL DONE: go on with final.sh")

@@ -5,7 +5,8 @@ At most 150 CPU hours in all: writes todo_add.txt; otherwise only the numbers.""
 import collections, csv, os, random, sys
 C = {"gecam-a": (3.5, .7), "gecam-b": (2.01, .7), "gecam-c": (1.55, .8)}; P = {(r["inst"], r["day"], r["hour"]): r for r in csv.DictReader(open("ana/pile0.csv"))}
 def cost(k): r = P[k]; n = max(float(r["n_events"]), 0); f, a = C[k[0]]; return 1.35 * f * n / 1e6 * (n / max(float(r["gti_s"]), 30) / 5e4) ** a / 3600
-G = [r for r in csv.DictReader(open(sys.argv[1]))]; err = [r for r in G if r["error"]]; E = sorted((r["inst"], r["day"], r["hour"]) for r in G if float(r["empty_hour"] or 0) > 0); K = sorted({(r["inst"], r["day"], r["hour"]) for r in csv.DictReader(open(sys.argv[2]))})
+G = [r for r in csv.DictReader(open(sys.argv[1]))]; err = [r for r in G if r["error"] not in ("", "no GTI")]   # no GTI: no live time and no candidates (gaperr.py)
+E = sorted((r["inst"], r["day"], r["hour"]) for r in G if float(r["empty_hour"] or 0) > 0); K = sorted({(r["inst"], r["day"], r["hour"]) for r in csv.DictReader(open(sys.argv[2]))})
 print("scanned", len(G), "errors", len(err), [(r["inst"], r["day"], r["hour"], r["error"]) for r in err][:10])
 rng = random.Random(20261231); S = []
 for s in ("gecam-a", "gecam-b", "gecam-c"):
