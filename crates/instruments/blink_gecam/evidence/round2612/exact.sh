@@ -11,4 +11,5 @@ echo $sh | tr ' ' '\n' | xargs -P $P -I{} bash -c 'IFS=: read s i n <<< {}; $PY 
 for t in ${T}0 ${T}1; do for x in "a 2" "b 8" "c 4"; do set -- $x; n=$(wc -l < ana/${T}_days_$1.txt); rm -f ana/${t}_$1_ev_?.csv.gz
   $PY chain.py $1 $t $2 $n > ana/${t}_$1_chain.txt 2>&1 || echo "chain $1 $t FAILED"; $PY ev.py $1 $t 0 1 > ana/${t}_$1_ev.log 2>&1 || echo "ev $1 $t FAILED"
   $PY chain.py $1 $t $2 $n > ana/${t}_$1_chain.txt 2>&1 || echo "chain $1 $t FAILED"; $PY ww.py $1 $t $2 $PWD/bin/blink_w4 > ana/${t}_$1_ww.txt 2>&1 || echo "ww $1 $t FAILED"; done; done
-$PY exactcmp.py $T; echo EXACT_DONE
+$PY exactcmp.py $T && [ ${T#e} != $T ] && ( flock 9; echo "8000 2 exactcpd_$T exactcpd.sh $T 2" >> todo.txt ) 9> .tend.lock   # the CPD step is a job of its own
+echo EXACT_DONE
