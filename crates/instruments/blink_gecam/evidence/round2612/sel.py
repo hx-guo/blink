@@ -117,7 +117,7 @@ N = ["bin_us", "delay_us", "count", "mean", "fa", "lon", "lat", "alt_km", "det_m
      "f2_n", "f3_n", "hard_core", "bg_n", "bg_hard", "bg_live_s", "n_core_m150", "bg_n_m150", "cpd_core", "cpd_same0", "cpd_near100ns"]
 D = ["lam_m", "log10_fa_m", "p_cpd", "p_soft", "p_det", "cpd_env", "nb10", "grd_live", "cpd_live", "log10_fa_m_recorded", "live_factor", "bg_undecided"]
 if LIST:
-    fl = gzip.open(LIST, "wt"); L = csv.writer(fl); L.writerow(["inst"] + COL + ["factor", "n_core_m150", "bg_n_m150"] * bool(EXACT)); n_list = 0
+    fl = gzip.open(LIST, "wt"); L = csv.writer(fl); L.writerow(["inst"] + COL + ["factor", "n_core_m150", "bg_n_m150"] * bool(os.environ.get("EXACT"))); n_list = 0
 missing = 0; changed = 0
 fo = gzip.open(os.devnull if LIST else out + "_rows.csv.gz", "wt"); W = csv.writer(fo); W.writerow(["start", "stop", "tgf"] + N + D + ["window"])
 led = open(os.devnull if LIST else out + "_ledger.csv", "w"); led.write("day,src,searched_s,rows,rows10,badpos\n")
@@ -153,7 +153,7 @@ for i, (day, src) in enumerate(days()):
     if LIST or os.environ.get("EXACT"):
         look = np.flatnonzero(lfa0 <= -2)
         key = [(st[j], sp[j], repr(float(c["delay_us"][j])), repr(float(c["bin_us"][j])), repr(float(c["bg_live_s"][j])), str(int(st[j][11:13] in W9.get(day, ())))) for j in look]
-        if LIST and not EXACT:
+        if LIST and not os.environ.get("EXACT"):
             L.writerows([("gecam-" + sat,) + k for k in key]); n_list += len(key)
             continue
         missing += sum(k not in EXACT for k in key)
