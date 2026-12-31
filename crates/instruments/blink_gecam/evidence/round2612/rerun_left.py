@@ -8,11 +8,13 @@ for log, (lst, tag) in sorted(J.items()):
     if not os.path.exists(p) or os.path.exists("left.%s.seen" % tag): continue
     L = open(p).read().splitlines()
     if not L or L[-1] != "patch %s end" % tag: continue
-    have = set(); b = "run_rerun/bundle_%s.tar" % tag
-    if os.path.exists(b):
-        with tarfile.open(b) as t: have = {tuple(m.strip("./").split("/")[:2]) for m in t.getnames() if m.endswith("/hours.txt")}
-    bad = {tuple(l.split()[:2]) for l in L if " FAILED " in l}; rest = [l for l in open(lst) if (l.split()[0], l.split()[1].replace("-", "")) not in have and tuple(l.split()[:2]) not in bad]
-    print(log, "ended: days done", len(have), "failed", sorted(bad), "left", len(rest))
+    have = {}   # day -> hours done, in any bundle: a list can be shared out over several jobs
+    for b in glob.glob("run_rerun/bundle_*.tar"):
+        with tarfile.open(b) as t:
+            for m in t.getmembers():
+                if m.name.endswith("/hours.txt"): have.setdefault(tuple(m.name.strip("./").split("/")[:2]), set()).update(t.extractfile(m).read().decode().strip().split(","))
+    bad = {tuple(l.split()[:2]) for l in L if " FAILED " in l}; rest = [l for l in open(lst) if not set(l.split()[2].split(",")) <= have.get((l.split()[0], l.split()[1].replace("-", "")), set()) and tuple(l.split()[:2]) not in bad]
+    print(log, "ended: days done", len(open(lst).readlines()) - len(rest), "failed", sorted(bad), "left", len(rest))
     if rest:
         n = tag + "x"; open("left_%s.txt" % n, "w").writelines(rest)
         with open("todo.txt", "a") as o: o.write("41000 1 rerun_%s rerun_hours.sh %sbin/blink_w9 %sleft_%s.txt 0 1 %s\n" % (n, R, R, n, n))

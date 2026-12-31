@@ -3,7 +3,7 @@ With a gap (factor > 1): the higher usable side, never below the combined rate. 
 differ by more than chance (two-sided binomial p < P0 for the shares of the live time); else nothing changes.
 usage: py.sh exactside.py <list: sel.py with LIST and EXACT> <exact.csv> <out.csv> <processes>
 out = exact.csv with factor raised to the higher side, and factor_first, live_before, n_before, live_after, n_after, no_side, counted, recorded, p_sides."""
-import collections, csv, datetime as dt, sys
+import collections, csv, datetime as dt, os, sys
 from multiprocessing import Pool
 import numpy as np
 from scipy.stats import binom
@@ -49,9 +49,15 @@ def hour(a):
             except Exception as e: err.append((r["inst"], r["start"], repr(e)[:160]))
     return out, err
 if __name__ == "__main__":
-    W = collections.defaultdict(list); O = {}; bad = 0
-    for r in csv.DictReader(open(sys.argv[1])): W[(r["inst"], r["start"][:10], r["start"][11:13])].append(r)
-    print("candidates", sum(map(len, W.values())), "hours", len(W), flush=True)
+    W = collections.defaultdict(list); O = {}; bad = 0; OLD = {}; USE = {}; key = lambda r: tuple(r[c] for c in HEAD[:7])
+    if os.environ.get("SIDE_FROM"):   # an earlier table: taken over for the same candidate with the same counts and the same first correction
+        for r in csv.DictReader(open(os.environ["SIDE_FROM"])):
+            if r["factor_first"]: OLD[key(r)] = r
+    for r in csv.DictReader(open(sys.argv[1])):
+        o = OLD.get(key(r))
+        if o and float(o["factor_first"]) == float(r["factor"]) and int(o["recorded"]) == int(r["bg_n_m150"]): USE[key(r)] = o; continue
+        W[(r["inst"], r["start"][:10], r["start"][11:13])].append(r)
+    print("taken over", len(USE)); print("candidates", sum(map(len, W.values())), "hours", len(W), flush=True)
     with Pool(int(sys.argv[4])) as p:
         for out, err in p.imap_unordered(hour, sorted(W.items())):
             O.update(out); bad += len(err)
@@ -60,7 +66,8 @@ if __name__ == "__main__":
     with open(sys.argv[3], "w") as o:
         w = csv.writer(o); w.writerow(HEAD + N)
         for r in csv.DictReader(open(sys.argv[2])):
-            y = O.get(tuple(r[c] for c in HEAD[:7])); x = [r[c] for c in HEAD]
+            if key(r) in USE: o = USE[key(r)]; w.writerow([r[c] if c != "factor" else o[c] for c in HEAD] + [o[c] for c in N]); continue
+            y = O.get(key(r)); x = [r[c] for c in HEAD]
             if y: x[HEAD.index("factor")] = repr(float(y[0])) if y[0] > y[1] else r["factor"]
             w.writerow(x + (y[1:] if y else [""] * 9))
     v = list(O.values()); print("without a gap", sum(y[1] == 1 for y in v), "raised", sum(y[1] == 1 and y[0] > 1 for y in v)); print("done", len(v), "errors", bad, "raised", sum(y[0] > y[1] * (1 + 1e-9) for y in v), "raised > 10 %", sum(y[0] > 1.1 * y[1] for y in v), "no side", sum(y[6] for y in v), "count differs", sum(y[7] != y[8] for y in v), "by > 1 %", sum(abs(y[7] - y[8]) > .01 * y[8] for y in v)); sys.exit(bad > 0)
