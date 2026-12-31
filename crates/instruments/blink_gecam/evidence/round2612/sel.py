@@ -68,8 +68,9 @@ if os.environ.get("EXACT"):
                 NOSIDE.add(tuple(r[c] for c in COL))
 RERUN = os.environ.get("NO_RERUN") is None   # NO_RERUN=1 gives the old state, for comparison
 EXTRA = os.environ.get("EXTRA_PATCH", "")   # run_check: the random sample, only for check_cmp.sh
-for p in sorted(glob.glob(R + "run_patch/bundle_*.tar")) + sorted(glob.glob(R + "run_rerun/bundle_*.tar")) * RERUN + sorted(glob.glob(R + EXTRA + "/bundle_*.tar")) * bool(EXTRA):
-    if "smoke" in p or (os.environ.get("BUNDLES") and os.path.relpath(p, R) not in open(os.environ["BUNDLES"]).read().split()):   # BUNDLES: a fixed list, so that several runs see the same state
+SNAP = R + os.environ["SNAP"] + "/" if os.environ.get("SNAP") else R   # snapshot (hard links) of the bundles: running jobs replace theirs by longer ones
+for p in sorted(glob.glob(SNAP + "run_patch/bundle_*.tar")) + sorted(glob.glob(SNAP + "run_rerun/bundle_*.tar")) * RERUN + sorted(glob.glob(R + EXTRA + "/bundle_*.tar")) * bool(EXTRA):
+    if "smoke" in p or (os.environ.get("BUNDLES") and os.path.relpath(p, SNAP) not in open(os.environ["BUNDLES"]).read().split()):   # BUNDLES: a fixed list, so that several runs see the same state
         continue
     with tarfile.open(p) as t:
         for m in t.getmembers():
