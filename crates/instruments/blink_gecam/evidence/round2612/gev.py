@@ -31,12 +31,12 @@ def find(sat, kind, hour):
     else:
         d = os.path.join(AB, hour.strftime("%Y/%m/%d"), "GECAM_" + sat.upper(), {"g": "GRD_evt", "c": "CPD_evt"}[kind])
         pre = "g" + sat
-    best = None
-    for p in glob.glob(os.path.join(d, "%s%s_evt_%s_%s*_v*.fits" % (pre, kind, hour.strftime("%y%m%d"), hour.strftime("%H")))):
-        v = int(re.search(r"_v(\d+)\.fits$", p).group(1))
-        if best is None or v > best[0]:
-            best = (v, p)
-    return best and best[1]
+    # the version rule of the search: a later version that lost data does not count
+    v = [(int(re.search(r"_v(\d+)\.fits$", p).group(1)), p) for p in glob.glob(os.path.join(d, "%s%s_evt_%s_%s*_v*.fits" % (pre, kind, hour.strftime("%y%m%d"), hour.strftime("%H"))))]
+    if not v:
+        return None
+    big = max(os.path.getsize(p) for _, p in v)
+    return max(x for x in v if os.path.getsize(x[1]) >= .99 * big)[1]
 
 
 def tables(path):

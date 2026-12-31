@@ -5,6 +5,7 @@ EV_PROCS processes. Tag e<n>1 or e<n>2 takes the candidates that e<n>0 / e<n>1 h
 import csv, glob, gzip, math, os, sys
 from multiprocessing import Pool
 import numpy as np
+import gev_before
 from gev import *
 from scipy.stats import poisson
 sat, tag, w, ws = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
@@ -31,9 +32,11 @@ if tag[0] == "e" and tag[-1] in "012":
         for q in p:
             for x in list(csv.reader(gzip.open(q, "rt")))[1:]:
                 if x[0] in S and len(x) == 16: have[S[x[0]]] = x[4:]
+def same(iso):   # gev.find took the highest version until 2026-12-31 16:43; results from another file are not taken over
+    h = split(iso)[0].replace(minute=0, second=0); return all(find(sat, q, h) == gev_before.find(sat, q, h) for q in "gc")
 def one(r):
     k = tuple(r[c] for c in KEY); head = [r["start"], r["tgf"], r["log10_fa_m"], r["n_core"]]
-    if k in have: return head + have[k]
+    if k in have and same(r["start"]): return head + have[k]
     try: ev = window(sat, r["start"], -2.6, 2.6)
     except Exception as e: return " ".join(("ERR", r["start"], repr(e)))
     if ev is None: return "NOEV " + r["start"]
