@@ -55,10 +55,18 @@ def load(src, day):
 
 # day -> [(bundle, prefix, hours)], applied in order: run_patch (version rule and stub fix), then run_rerun (hours with lost event times)
 PATCH = {}
+W9 = {}      # day -> hours searched with blink_w9, which also cuts the seconds with lost event times
+LIST = os.environ.get("LIST")     # only write the candidates exactlive.py has to look at (log10 fa_m <= -2, any position)
+EXACT = {}                        # candidate -> recorded / exact background live time, from exactlive.py (EXACT=file)
+COL = ["start", "stop", "t0_us", "bin_us", "bg_live_s", "w9"]
+if os.environ.get("EXACT"):
+    for r in csv.DictReader(open(os.environ["EXACT"])):
+        if r["inst"] == "gecam-" + sat:
+            EXACT[tuple(r[c] for c in COL)] = float(r["factor"])
 RERUN = os.environ.get("NO_RERUN") is None   # NO_RERUN=1 gives the old state, for comparison
 EXTRA = os.environ.get("EXTRA_PATCH", "")   # run_check: the random sample, only for check_cmp.sh
 for p in sorted(glob.glob(R + "run_patch/bundle_*.tar")) + sorted(glob.glob(R + "run_rerun/bundle_*.tar")) * RERUN + sorted(glob.glob(R + EXTRA + "/bundle_*.tar")) * bool(EXTRA):
-    if "smoke" in p:
+    if "smoke" in p or (os.environ.get("BUNDLES") and os.path.relpath(p, R) not in open(os.environ["BUNDLES"]).read().split()):   # BUNDLES: a fixed list, so that several runs see the same state
         continue
     with tarfile.open(p) as t:
         for m in t.getmembers():
@@ -70,6 +78,8 @@ def patched(day, hours, pool, vec):
     """Replace the listed hours of a day: ledger entries, pool rows and vectors."""
     for b, pre, hh in PATCH.get(day, []):
         hours, pool, vec = replace(day, hours, pool, vec, b, pre, hh)
+        if "/run_patch/" not in b:
+            W9.setdefault(day, set()).update(hh)
     return hours, pool, vec
 
 
@@ -101,9 +111,12 @@ if sat == "b":
         cat.setdefault(r["UT"][:10].replace("-", ""), []).append(r["UT"])
 N = ["bin_us", "delay_us", "count", "mean", "fa", "lon", "lat", "alt_km", "det_max", "n", "n_acd", "n_bg", "n_acd_bg", "n_core", "n_det_hit",
      "f2_n", "f3_n", "hard_core", "bg_n", "bg_hard", "bg_live_s", "n_core_m150", "bg_n_m150", "cpd_core", "cpd_same0", "cpd_near100ns"]
-D = ["lam_m", "log10_fa_m", "p_cpd", "p_soft", "p_det", "cpd_env", "nb10", "grd_live", "cpd_live"]
-fo = gzip.open(out + "_rows.csv.gz", "wt"); W = csv.writer(fo); W.writerow(["start", "stop", "tgf"] + N + D + ["window"])
-led = open(out + "_ledger.csv", "w"); led.write("day,src,searched_s,rows,rows10,badpos\n")
+D = ["lam_m", "log10_fa_m", "p_cpd", "p_soft", "p_det", "cpd_env", "nb10", "grd_live", "cpd_live", "log10_fa_m_recorded", "live_factor"]
+if LIST:
+    fl = gzip.open(LIST, "wt"); L = csv.writer(fl); L.writerow(["inst"] + COL); n_list = 0
+missing = 0; changed = 0
+fo = gzip.open(os.devnull if LIST else out + "_rows.csv.gz", "wt"); W = csv.writer(fo); W.writerow(["start", "stop", "tgf"] + N + D + ["window"])
+led = open(os.devnull if LIST else out + "_ledger.csv", "w"); led.write("day,src,searched_s,rows,rows10,badpos\n")
 edges = np.arange(-300, 12.01, 0.25); hist = {}
 for i, (day, src) in enumerate(days()):
     if i % ws != w:
@@ -132,7 +145,21 @@ for i, (day, src) in enumerate(days()):
         lam = c["bg_n_m150"] / c["bg_live_s"] * W_s
         lfa = (logsf(c["n_core_m150"], lam) + np.log(YR / W_s)) / math.log(10)
     ok = np.isfinite(lam) & (lam > 0)
-    lfa = np.where(ok, lfa, np.nan)
+    lfa = np.where(ok, lfa, np.nan); lfa0 = lfa.copy(); fac = np.ones(len(lfa))
+    if LIST or os.environ.get("EXACT"):
+        look = np.flatnonzero(lfa0 <= -2)
+        key = [(st[j], sp[j], repr(float(c["delay_us"][j])), repr(float(c["bin_us"][j])), repr(float(c["bg_live_s"][j])), str(int(st[j][11:13] in W9.get(day, ())))) for j in look]
+        if LIST:
+            L.writerows([("gecam-" + sat,) + k for k in key]); n_list += len(key)
+            continue
+        missing += sum(k not in EXACT for k in key)
+        fac[look] = [EXACT.get(k, 1.0) for k in key]
+        assert (fac >= 1).all(), day
+        x = fac > 1; changed += int(x.sum())
+        if x.any():
+            lam = np.where(x, lam * fac, lam); c["bg_live_s"] = c["bg_live_s"] / fac
+            lfa = np.where(x, (logsf(c["n_core_m150"], lam) + np.log(YR / W_s)) / math.log(10), lfa)
+            assert (lfa[x] >= lfa0[x] - 1e-9).all() and (lfa[~x & ok] == lfa0[~x & ok]).all(), day
     hist.setdefault(day[:4], np.zeros(len(edges) - 1)); hist[day[:4]] += np.histogram(np.clip(lfa[ok & good], -299.9, 11.9), edges)[0]
     t = np.array([unix(s) for s in st]) + c["delay_us"] * 1e-6
     g = np.array([live[int(s[11:13])][0] for s in st], float); q = np.array([live[int(s[11:13])][1] for s in st], float)
@@ -140,7 +167,7 @@ for i, (day, src) in enumerate(days()):
     tgf = np.full(len(t), "", object)
     for ut in cat.get(day, []):
         u = unix(ut); tgf[(t >= u - 1e-3) & (t <= u + 3e-3)] = ut
-    keep = np.flatnonzero((good & (lfa <= math.log10(KEEP))) | (tgf != ""))
+    keep = np.flatnonzero((good & (lfa0 <= math.log10(KEEP))) | (tgf != ""))
     vs = {}
     if len(keep):
         kk = {st[j] for j in keep}
@@ -156,8 +183,12 @@ for i, (day, src) in enumerate(days()):
         v = vs.get(st[j]); tot = sum(v) if v else 0
         p_det = binom.sf(max(v) - 1, tot, min(SHARE / g[j], 1.0)) if tot else 1.0
         env = c["n_acd_bg"][j] / 2.0 / q[j] if q[j] > 0 and np.isfinite(c["n_acd_bg"][j]) else np.nan
-        W.writerow([st[j], sp[j], tgf[j]] + ["%.7g" % c[k][j] for k in N] + ["%.6g" % z for z in (lam[j], lfa[j], p_cpd, p_soft, p_det, env, nb[j], g[j], q[j])] + [";".join(map(str, v or []))])
+        W.writerow([st[j], sp[j], tgf[j]] + ["%.7g" % c[k][j] for k in N] + ["%.6g" % z for z in (lam[j], lfa[j], p_cpd, p_soft, p_det, env, nb[j], g[j], q[j], lfa0[j], fac[j])] + [";".join(map(str, v or []))])
 fo.close(); led.close()
+if LIST:
+    fl.close(); print("listed", sat, w, ws, n_list); sys.exit()
+if os.environ.get("EXACT"):
+    print("exact live time: changed", changed, "without a value (recorded value kept)", missing)
 with open(out + "_hist.csv", "w") as f:
     f.write("lo," + ",".join(sorted(hist)) + "\n")
     for j in range(len(edges) - 1):
