@@ -13,6 +13,10 @@ for log, (lst, tag) in sorted(J.items()):
         with tarfile.open(b) as t:
             for m in t.getmembers():
                 if m.name.endswith("/hours.txt"): have.setdefault(tuple(m.name.strip("./").split("/")[:2]), set()).update(t.extractfile(m).read().decode().strip().split(","))
+    for t2 in {t for _, t in J.values()} - {tag}:   # days on the list of another job that has not ended: that job does them
+        q = [(l, g) for l, g in J.values() if g == t2][0][0]; o = [k for k, v in J.items() if v[1] == t2][0]; o = "logs/%s.out" % o
+        if t2.startswith(tag) and not (os.path.exists(o) and open(o).read().rstrip().endswith("patch %s end" % t2)):
+            for l in open(q): have.setdefault((l.split()[0], l.split()[1].replace("-", "")), set()).update(l.split()[2].split(","))
     bad = {tuple(l.split()[:2]) for l in L if " FAILED " in l}; rest = [l for l in open(lst) if not set(l.split()[2].split(",")) <= have.get((l.split()[0], l.split()[1].replace("-", "")), set()) and tuple(l.split()[:2]) not in bad]
     print(log, "ended: days done", len(open(lst).readlines()) - len(rest), "failed", sorted(bad), "left", len(rest))
     if rest:
